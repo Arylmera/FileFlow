@@ -101,7 +101,12 @@ export default function App() {
         <strong>FileFlow</strong>
         <nav>
           {TABS.map((t) => (
-            <button key={t} className={tab === t ? "tab active" : "tab"} onClick={() => setTab(t)}>
+            <button
+              key={t}
+              className={tab === t ? "tab active" : "tab"}
+              aria-current={tab === t ? "page" : undefined}
+              onClick={() => setTab(t)}
+            >
               {TAB_LABELS[t]}
             </button>
           ))}

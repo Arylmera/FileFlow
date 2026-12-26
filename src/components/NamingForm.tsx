@@ -48,8 +48,8 @@ export function NamingForm({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>Name this import</h2>
+      <div className="modal" role="dialog" aria-labelledby="naming-title" onClick={(e) => e.stopPropagation()}>
+        <h2 id="naming-title">Name this import</h2>
         <p className="subtitle">
           {req.label} · {total} files. These names become the {target}.
         </p>

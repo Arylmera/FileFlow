@@ -173,14 +173,14 @@ export function FlowView({
             from each rule's last run.
           </p>
         </div>
-        <div className="seg" role="tablist">
-          <button className={mode === "map" ? "on" : ""} onClick={() => setMode("map")}>
+        <div className="seg" role="group" aria-label="View">
+          <button className={mode === "map" ? "on" : ""} aria-pressed={mode === "map"} onClick={() => setMode("map")}>
             Map
           </button>
-          <button className={mode === "history" ? "on" : ""} onClick={() => setMode("history")}>
+          <button className={mode === "history" ? "on" : ""} aria-pressed={mode === "history"} onClick={() => setMode("history")}>
             History
           </button>
-          <button className={mode === "stats" ? "on" : ""} onClick={() => setMode("stats")}>
+          <button className={mode === "stats" ? "on" : ""} aria-pressed={mode === "stats"} onClick={() => setMode("stats")}>
             Stats
           </button>
         </div>
