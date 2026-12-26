@@ -5,7 +5,7 @@
 //! *structured* output — `diskutil`'s plist on macOS, `Win32_Volume` JSON on Windows —
 //! so an OS format tweak can't silently mis-match a card.
 
-pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, volume_uuid};
+pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, mounted_with_uuids, volume_uuid};
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -39,6 +39,11 @@ mod imp {
         mounted_volumes()
             .into_iter()
             .find(|p| volume_uuid(p).map(|u| u.eq_ignore_ascii_case(uuid)).unwrap_or(false))
+    }
+
+    /// Every mounted volume with its UUID.
+    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+        mounted_volumes().into_iter().map(|p| (p.clone(), volume_uuid(&p))).collect()
     }
 
     /// Resolve the volume UUID for a mount path via `diskutil info -plist`.
@@ -133,8 +138,19 @@ mod imp {
 
     /// The volume GUID for a mount path (`E:\` → the `\\?\Volume{GUID}\` GUID).
     pub fn volume_uuid(path: &Path) -> Option<String> {
+        uuid_in(&list_volumes(), path)
+    }
+
+    /// Every mounted volume with its UUID, from *one* query: [`list_volumes`] starts a
+    /// PowerShell (about 0.4 s) and already answers for all of them.
+    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+        let volumes = list_volumes();
+        mounted_volumes().into_iter().map(|p| (p.clone(), uuid_in(&volumes, &p))).collect()
+    }
+
+    fn uuid_in(volumes: &[WinVolume], path: &Path) -> Option<String> {
         let want = path.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_uppercase();
-        list_volumes()
+        volumes
             .iter()
             .find(|v| v.drive_letter.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&want)))
             .and_then(|v| v.uuid.clone())
@@ -158,5 +174,8 @@ mod imp {
     }
     pub fn volume_uuid(_path: &Path) -> Option<String> {
         None
+    }
+    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+        Vec::new()
     }
 }
