@@ -108,3 +108,70 @@ fn every_command_is_registered_and_used() {
     assert!(called.len() > 10, "found the calls: {called:?}");
     assert_eq!(called, registered);
 }
+
+/// Field names of a Rust struct, read from its source: the event payloads are private.
+fn rust_fields(file: &str, name: &str) -> Names {
+    let source = read(file);
+    let body = between(&source, &format!("struct {name} {{"), "\n}");
+    assert!(!body.contains("#["), "{name}: an attribute may rename a field, compare the JSON instead");
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .map(|l| l.trim_start_matches("pub ").split(':').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn event_payloads_have_the_same_fields() {
+    for (name, file) in [
+        ("MountedCard", "src-tauri/src/commands.rs"),
+        ("ActivityEntry", "src-tauri/src/state.rs"),
+        ("Progress", "src-tauri/src/report.rs"),
+        ("CardReady", "src-tauri/src/flows/drive.rs"),
+        ("DrivePending", "src-tauri/src/flows/drive.rs"),
+        ("PhotosReady", "src-tauri/src/flows/photos.rs"),
+        ("DateGroup", "core/src/ingest.rs"),
+    ] {
+        assert_eq!(ts_fields(name), rust_fields(file, name), "{name}");
+    }
+}
+
+/// The first string argument of each call that `is_call` accepts, in every file of `dir`.
+fn event_names(dir: &str, is_call: fn(&str) -> bool) -> Names {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(dir);
+    let mut names = Names::new();
+    for file in walk(&root) {
+        let source = std::fs::read_to_string(file).unwrap();
+        for (at, _) in source.match_indices('(') {
+            let argument = source[at + 1..].trim_start();
+            if is_call(&source[..at]) && argument.starts_with('"') {
+                names.insert(argument.split('"').nth(1).unwrap().to_string());
+            }
+        }
+    }
+    names
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "rs" || e == "ts" || e == "tsx") {
+            files.push(path);
+        }
+    }
+    files
+}
+
+#[test]
+fn every_event_is_emitted_and_heard() {
+    let emitted = event_names("src-tauri/src", |before| before.ends_with(".emit"));
+    // listen("name", …) and listen<Payload>("name", …)
+    let heard = event_names("src", |before| {
+        before.rsplit_once("listen").is_some_and(|(_, ty)| ty.is_empty() || (ty.starts_with('<') && ty.ends_with('>')))
+    });
+    assert!(emitted.contains("drive-pending"), "found the events: {emitted:?}");
+    assert_eq!(heard, emitted);
+}
