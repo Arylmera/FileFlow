@@ -201,5 +201,5 @@ fn slow_commands_run_off_the_main_thread() {
 }
 
 /// They ask the system about the drives, read many files, or wait for a share.
-const SLOW: [&str; 6] =
-    ["list_mounted_cards", "prepare_ingest", "run_ingest_now", "finish_drive", "eject_now", "dest_writable"];
+const SLOW: [&str; 7] =
+    ["undo_last", "list_mounted_cards", "prepare_ingest", "run_ingest_now", "finish_drive", "eject_now", "dest_writable"];

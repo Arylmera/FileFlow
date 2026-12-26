@@ -164,8 +164,9 @@ pub fn get_stats(state: State<AppState>) -> Vec<MonthStats> {
     state.stats()
 }
 
-/// Revert a folder rule's last move (`rule_key` = `folder:{id}`).
-#[tauri::command]
+/// Revert a folder rule's last move (`rule_key` = `folder:{id}`). `async`: between two disks
+/// the files are copied back.
+#[tauri::command(async)]
 pub fn undo_last(app: AppHandle, rule_key: String) -> Result<String, String> {
     flows::folder::undo_last(&app, &rule_key)
 }
