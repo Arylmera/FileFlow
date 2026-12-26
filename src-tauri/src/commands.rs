@@ -168,7 +168,7 @@ pub fn get_stats(state: State<AppState>) -> Vec<MonthStats> {
     state.stats()
 }
 
-/// Revert a folder rule's last move (`rule_key` = `folder:{watch}`).
+/// Revert a folder rule's last move (`rule_key` = `folder:{id}`).
 #[tauri::command]
 pub fn undo_last(app: AppHandle, rule_key: String) -> Result<String, String> {
     flows::folder::undo_last(&app, &rule_key)
@@ -199,7 +199,8 @@ pub fn import_config(path: PathBuf) -> Result<Config, String> {
     if !path.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
-    let config = Config::load(&path).map_err(|e| e.to_string())?;
+    let mut config = Config::load(&path).map_err(|e| e.to_string())?;
+    config.fill_ids(); // a file from an older version has none
     validate(&config)?;
     Ok(config)
 }
@@ -291,6 +292,7 @@ mod tests {
         c.save(&path).unwrap();
         let back = super::import_config(path).unwrap();
         assert!(back.folders[0].recursive);
+        assert_eq!(back.folders[0].id, "~/in", "a file without ids gets them");
         assert!(super::import_config(dir.path().join("missing.toml")).is_err());
     }
 }

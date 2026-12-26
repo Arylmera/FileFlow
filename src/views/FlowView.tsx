@@ -68,7 +68,7 @@ function buildLanes(config: Config, runs: api.RunRecord[]): Lane[] {
   }
 
   config.folder.forEach((f, i) => {
-    const key = `folder:${f.watch}`;
+    const key = `folder:${f.id}`;
     if (f.kind === "photos") {
       const after =
         f.after_import === "archive" ? " · archive" : f.after_import === "delete" ? " · delete" : "";

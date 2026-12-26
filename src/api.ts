@@ -57,6 +57,7 @@ export interface AppSettings {
 // A watched-folder rule: move new files to a folder (`kind: "folder"`) or import
 // them into Photos (`kind: "photos"`). Fields not used by a kind are ignored.
 export interface FolderRule {
+  id: string; // joins the rule to its runs and its undo; never changes
   label: string;
   watch: string;
   kind: FolderKind;
@@ -114,7 +115,7 @@ export interface ActivityEntry {
 export interface RunRecord {
   ts: string; // RFC3339
   flow: string; // "drive" | "folder" | "photos"
-  rule_key: string; // "card:{uuid}" | "folder:{watch}"
+  rule_key: string; // "card:{uuid}" | "folder:{id}"
   label: string;
   source: string;
   dest: string;
@@ -203,8 +204,12 @@ const folderDefaults = {
   name_mode: "per_date" as NameMode,
 };
 
+/** An id that no other rule has. The backend replaces a double one all the same. */
+const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 export function newFolder(): FolderRule {
   return {
+    id: newId(),
     label: "",
     watch: "",
     kind: "folder",
@@ -217,6 +222,7 @@ export function newFolder(): FolderRule {
 
 export function newPhotosFolder(): FolderRule {
   return {
+    id: newId(),
     label: "",
     watch: "",
     kind: "photos",

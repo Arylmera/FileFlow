@@ -1,7 +1,7 @@
 //! Folder → Apple Photos: import what landed in a watched folder.
 
-use crate::report::{emit_activity, error_lines, folder_key, notify, Counts, RunTarget};
-use crate::running::Running;
+use crate::report::{emit_activity, error_lines, notify, Counts, RunTarget};
+use crate::running::{folder_lock, Running};
 use crate::state::AppState;
 use fileflow_core::config::{AlbumMode, Destination, FolderRule};
 use fileflow_core::folder;
@@ -62,7 +62,7 @@ pub fn start_named_import<R: Runtime>(
     names: BTreeMap<String, String>,
 ) -> Result<(), String> {
     let rule = app.state::<AppState>().snapshot().folders.get(index).cloned().ok_or("this rule no longer exists")?;
-    let running = Running::now(app, folder_key(&rule))?;
+    let running = Running::now(app, folder_lock(&rule))?;
     let app = app.clone();
     std::thread::spawn(move || {
         let _running = running;

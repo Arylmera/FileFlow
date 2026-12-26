@@ -452,6 +452,7 @@ fn after_import_archive_moves_files() {
 
 fn folder_rule(watch: &str, dest: &str) -> FolderRule {
     FolderRule {
+        id: String::new(),
         label: "t".into(),
         watch: watch.into(),
         extensions: vec![],

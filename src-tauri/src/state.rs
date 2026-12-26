@@ -1,6 +1,7 @@
 //! Shared app state: the live config, where it persists, recent activity, and the
 //! durable run history that powers the Flow map.
 
+use crate::rule_ids;
 use fileflow_core::config::{CardRule, Config};
 use fileflow_core::folder::Moved;
 use fileflow_core::ingest::IngestReport;
@@ -14,6 +15,8 @@ use std::sync::{Condvar, Mutex};
 
 const ACTIVITY_CAP: usize = 200;
 const RUN_CAP: usize = 500;
+/// What a copy of a file that can't be read is called: `config.damaged-1.toml`.
+const DAMAGED: &str = "damaged";
 
 #[derive(Clone, Serialize)]
 pub struct ActivityEntry {
@@ -28,7 +31,7 @@ pub struct ActivityEntry {
 pub struct RunRecord {
     pub ts: String,       // RFC3339 (chrono::Local)
     pub flow: String,     // "drive" | "folder" | "photos"
-    pub rule_key: String, // "card:{uuid}" | "folder:{watch}" — joins a run back to its rule
+    pub rule_key: String, // "card:{uuid}" | "folder:{id}" — joins a run back to its rule
     pub label: String,
     pub source: String,
     pub dest: String,
@@ -109,7 +112,7 @@ fn read_or_default<T: Default>(
 ) -> T {
     parse(path).unwrap_or_else(|e| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        problems.push(match keep_aside(path) {
+        problems.push(match keep_aside(path, DAMAGED) {
             Ok(copy) => format!("{name} could not be read: {e}\n\nFileFlow kept a copy of it: {}", copy.display()),
             Err(copy_error) => {
                 unread.insert(path.to_path_buf());
@@ -126,9 +129,14 @@ impl AppState {
         let (mut problems, mut unread) = (Vec::new(), HashSet::new());
         let load = |p: &Path| Config::load(p).map_err(|e| e.to_string());
         let mut config = read_or_default(&config_path, load, &mut problems, &mut unread);
+        let (runs_path, undo_path) = (config_path.with_file_name("runs.jsonl"), config_path.with_file_name("undo.json"));
+        let mut undo = read_or_default(&undo_path, load_undo, &mut problems, &mut unread);
+        if let Err(e) = rule_ids::convert(&mut config, &config_path, &runs_path, &mut undo, &undo_path) {
+            problems.push(e);
+        }
         config.app.ensure_reachable();
         let mut state = AppState::new(config, config_path);
-        state.undo = Mutex::new(read_or_default(&state.undo_path, load_undo, &mut problems, &mut unread));
+        state.undo = Mutex::new(undo);
         state.unread = Mutex::new(unread);
         (state, problems)
     }
@@ -137,26 +145,25 @@ impl AppState {
     fn may_write(&self, path: &Path) -> Result<(), String> {
         let mut unread = self.unread.lock().unwrap();
         if unread.contains(path) {
-            keep_aside(path).map_err(|e| format!("{} can't be read or copied ({e}), so it is left as it is", path.display()))?;
+            keep_aside(path, DAMAGED).map_err(|e| format!("{} can't be read or copied ({e}), so it is left as it is", path.display()))?;
             unread.remove(path);
         }
         Ok(())
     }
 
     /// Write `config` to disk and use it from now on.
-    pub fn save_config(&self, config: Config) -> Result<(), String> {
+    pub fn save_config(&self, mut config: Config) -> Result<(), String> {
+        config.fill_ids();
         self.may_write(&self.config_path)?;
         config.save(&self.config_path).map_err(|e| e.to_string())?;
         *self.config.lock().unwrap() = config;
         Ok(())
     }
 
-    pub fn new(config: Config, config_path: PathBuf) -> Self {
+    pub fn new(mut config: Config, config_path: PathBuf) -> Self {
+        config.fill_ids();
         // runs.jsonl sits beside config.toml; seed memory from it so history survives restarts.
-        let runs_path = config_path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("runs.jsonl");
+        let runs_path = config_path.with_file_name("runs.jsonl");
         let runs = load_runs(&runs_path);
         let undo_path = runs_path.with_file_name("undo.json");
         let undo = load_undo(&undo_path).unwrap_or_default();

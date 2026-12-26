@@ -2,6 +2,7 @@
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -17,6 +18,10 @@ pub struct Config {
 /// A watched folder and what to do with new files that land in it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderRule {
+    /// Joins the rule to its history and its undo. It never changes, whatever else in the rule
+    /// does. Blank only in a file from an older version: see [`Config::fill_ids`].
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub label: String,
     pub watch: String,
@@ -323,6 +328,26 @@ fn default_log_level() -> String {
 }
 
 impl Config {
+    /// Give an id to each folder rule that has none or the id of an earlier rule. The first
+    /// rule on a watch folder gets the folder itself, which is how older versions knew it, so
+    /// its history stays joined. True when something changed.
+    pub fn fill_ids(&mut self) -> bool {
+        let mut taken: HashSet<String> = self.folders.iter().map(|f| f.id.clone()).collect();
+        let mut seen = HashSet::new();
+        let mut changed = false;
+        for f in &mut self.folders {
+            if f.id.is_empty() || seen.contains(&f.id) {
+                let numbered = (2..).map(|n| format!("{}#{n}", f.watch));
+                let free = std::iter::once(f.watch.clone()).chain(numbered).find(|id| !id.is_empty() && !taken.contains(id));
+                f.id = free.unwrap_or_default();
+                taken.insert(f.id.clone());
+                changed = true;
+            }
+            seen.insert(f.id.clone());
+        }
+        changed
+    }
+
     /// The drive rule for a volume UUID (case-insensitive — diskutil and users disagree).
     pub fn card(&self, uuid: &str) -> Option<&CardRule> {
         self.cards.iter().find(|c| c.uuid.eq_ignore_ascii_case(uuid))

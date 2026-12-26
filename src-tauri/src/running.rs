@@ -1,8 +1,15 @@
 //! One run at a time for each rule. "Run now", a watcher, the schedule, an undo and an erase
 //! can all want the same files; whoever holds the rule's [`Running`] is alone with them.
+//! Rules on one watch folder want the same files too, so they take turns (see [`folder_lock`]).
 
 use crate::state::AppState;
+use fileflow_core::config::FolderRule;
 use tauri::{AppHandle, Manager, Runtime};
+
+/// The key that a run of this folder rule holds.
+pub fn folder_lock(rule: &FolderRule) -> String {
+    format!("folder:{}", rule.watch)
+}
 
 /// The right to run one rule. It ends when this is dropped, also after a panic.
 pub struct Running<R: Runtime> {
@@ -26,7 +33,7 @@ impl<R: Runtime> Running<R> {
     /// For a request of the user: refuse when the rule already runs.
     pub fn now(app: &AppHandle<R>, key: String) -> Result<Self, String> {
         if !app.state::<AppState>().running.lock().unwrap().insert(key.clone()) {
-            return Err("This rule is already running. Try again when it is done.".into());
+            return Err("A rule is already working on these files. Try again when it is done.".into());
         }
         Ok(Running { app: app.clone(), key })
     }

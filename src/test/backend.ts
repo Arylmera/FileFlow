@@ -68,6 +68,7 @@ export const card = (p: Partial<CardRule> = {}): CardRule => ({
 export const folder = (p: Partial<FolderRule> = {}): FolderRule => ({
   ...newFolder(),
   label: "Sorter",
+  id: "/in",
   watch: "/in",
   dest: "/out",
   ...p,

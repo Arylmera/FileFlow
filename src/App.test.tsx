@@ -109,3 +109,17 @@ test("an answer that fails keeps the question open, and keeping the files always
   await waitFor(() => open("Keep files"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
+
+test("two rules on one folder have their own history and undo", async () => {
+  const run = { ts: new Date().toISOString(), flow: "folder", rule_key: "folder:/in#2", ok: 5, status: "ok" };
+  await start(config({ folder: [folder({ label: "First" }), folder({ id: "/in#2", label: "Second", dest: "/b" })] }));
+  answer("get_runs", [run]);
+  answer("undo_keys", ["folder:/in#2"]);
+  await send("run", {});
+  fireEvent.click(await screen.findByRole("button", { name: /^First:/ }));
+  await screen.findByText(/nothing routed yet/);
+  expect(screen.queryByRole("button", { name: "Undo last move" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /^Second:/ }));
+  await screen.findByText(/5 files moved/);
+  expect(screen.getByRole("button", { name: "Undo last move" })).toBeTruthy();
+});

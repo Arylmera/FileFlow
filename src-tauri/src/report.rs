@@ -72,9 +72,9 @@ pub fn card_key(uuid: &str) -> String {
     format!("card:{uuid}")
 }
 
-/// The key of a folder rule in the run history, the undo store and the list of current runs.
+/// The key of a folder rule in the run history and the undo store.
 pub fn folder_key(rule: &FolderRule) -> String {
-    format!("folder:{}", rule.watch)
+    format!("folder:{}", rule.id)
 }
 
 /// The rule a run belongs to — the fields every [`RunRecord`] for one rule shares.

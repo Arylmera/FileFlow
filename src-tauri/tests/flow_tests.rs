@@ -9,7 +9,7 @@ use fileflow_lib::flows::drive::{finish_drive, run_card_ingest, run_key};
 use fileflow_lib::flows::folder::undo_last;
 use fileflow_lib::flows::photos::import_files;
 use fileflow_lib::flows::{run_now, start_folder_rule};
-use fileflow_lib::running::Running;
+use fileflow_lib::running::{folder_lock, Running};
 use fileflow_lib::schedule::auto_allowed;
 use fileflow_lib::state::{AppState, RunRecord};
 use fileflow_lib::watchers::{self, WatcherHandles};
@@ -295,7 +295,7 @@ fn a_rule_runs_once_at_a_time() {
     let running = Running::now(h, key.clone()).unwrap();
 
     // The user gets an answer; nothing starts, and the undo has to wait as well.
-    let busy = "This rule is already running. Try again when it is done.";
+    let busy = "A rule is already working on these files. Try again when it is done.";
     assert_eq!(start_folder_rule(h, 0).unwrap_err(), busy);
     b.state().set_undo(&key, vec![]);
     assert_eq!(undo_last(h, &key).unwrap_err(), busy);
@@ -401,4 +401,33 @@ fn a_file_that_changes_during_the_import_is_kept() {
     });
     assert_eq!(std::fs::read(&files[0]).unwrap(), b"a newer export");
     assert!(!files[1].exists() && !files[2].exists());
+}
+
+#[test]
+fn two_rules_on_one_folder_take_turns_and_undo_their_own_move() {
+    let b = Bench::new(|root| {
+        std::fs::create_dir(root.join("text")).unwrap();
+        let rule = |ext: &str, dest: &str| {
+            json!({ "label": ext, "watch": root.join("in"), "kind": "folder", "extensions": [ext],
+                    "dest": root.join(dest), "layout": "" })
+        };
+        json!({ "folder": [rule("jpg", "out"), rule("txt", "text")] })
+    });
+    let h = b.app.handle();
+    put(&b.path("in/a.jpg"), b"a");
+    put(&b.path("in/b.txt"), b"b");
+    run_now(h, 0);
+    run_now(h, 1);
+    let key = |i: usize| format!("folder:{}", b.state().snapshot().folders[i].id);
+    assert_eq!(b.last_run().rule_key, key(1));
+
+    // A run of the first rule also holds back the second: they want the same files.
+    let running = Running::now(h, folder_lock(&b.state().snapshot().folders[0])).unwrap();
+    assert!(start_folder_rule(h, 1).is_err() && undo_last(h, &key(1)).is_err());
+    drop(running);
+
+    undo_last(h, &key(0)).unwrap();
+    assert!(b.path("in/a.jpg").is_file());
+    assert!(b.path("text/b.txt").is_file() && !b.path("in/b.txt").exists());
+    assert_eq!(b.state().undo_keys(), [key(1)]);
 }

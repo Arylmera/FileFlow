@@ -174,15 +174,15 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
-/// Copy a file that can't be read as it should be to `name.damaged-1.ext` (or -2, …) beside
-/// it, so the next save can't destroy the only copy. A second call finds the copy it made.
-pub fn keep_aside(path: &Path) -> std::io::Result<PathBuf> {
+/// Copy a file to `name.{tag}-1.ext` (or -2, …) beside it, so the next write can't destroy
+/// the only copy. A second call finds the copy that the first one made.
+pub fn keep_aside(path: &Path, tag: &str) -> std::io::Result<PathBuf> {
     let len = std::fs::metadata(path)?.len();
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let mut n = 1;
     loop {
-        let copy = path.with_file_name(format!("{stem}.damaged-{n}{ext}"));
+        let copy = path.with_file_name(format!("{stem}.{tag}-{n}{ext}"));
         match std::fs::metadata(&copy) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 copy_verified(path, &copy, len)?;
