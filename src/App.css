@@ -1,5 +1,6 @@
 /* Component styles. All color and structure tokens live in theme.css — nothing
-   in this file names a raw color, so every rule works in every theme. */
+   in this file names a theme color, so every rule works in every theme. The only raw
+   colors are white on the --flow-* badges and shadows. */
 @import "./theme.css";
 
 * {
@@ -98,7 +99,7 @@ body {
 
 .tab.active {
   background: var(--soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* --- Layout & typography ------------------------------------------------ */
@@ -273,7 +274,7 @@ button.danger:hover:not(:disabled) {
 
 ::placeholder {
   color: var(--muted);
-  opacity: 0.65;
+  opacity: 1; /* some engines dim placeholders, below the AA contrast */
 }
 
 .check {
@@ -306,7 +307,6 @@ button.danger:hover:not(:disabled) {
 
 .empty .hint {
   font-size: 12px;
-  opacity: 0.85;
 }
 
 .list,
@@ -409,7 +409,7 @@ details.card-edit[open] > .card-head::before {
   margin: 0 0 var(--s2);
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .cols {
@@ -464,12 +464,12 @@ details.card-edit[open] > .card-head::before {
 
 .badge.ok {
   background: var(--ok);
-  color: #fff;
+  color: var(--on-ok);
 }
 
 .badge.warn {
   background: var(--warn);
-  color: #fff;
+  color: var(--on-warn);
 }
 
 .badge.drive {
