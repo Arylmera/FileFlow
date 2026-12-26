@@ -95,8 +95,8 @@ fn escape(s: &str) -> String {
 
 /// Build the AppleScript that imports `files` into Photos.
 ///
-/// `skip_duplicates` maps to Photos' `skip check duplicates` flag: `true` skips files
-/// already in the library; `false` imports everything. `album: None` imports into the library only (no album);
+/// Photos' `skip check duplicates` skips the *check*: `true` imports everything, so it is the
+/// opposite of our `skip_duplicates`. `album: None` imports into the library only (no album);
 /// `Some(name)` ensures that album exists and imports into it.
 pub fn build_import_script(files: &[PathBuf], album: Option<&str>, skip_duplicates: bool) -> String {
     let file_list = files
@@ -117,7 +117,7 @@ pub fn build_import_script(files: &[PathBuf], album: Option<&str>, skip_duplicat
 end tell"#,
                 album = album,
                 file_list = file_list,
-                skip = skip_duplicates,
+                skip = !skip_duplicates,
             )
         }
         None => format!(
@@ -125,7 +125,7 @@ end tell"#,
   import {{{file_list}}} skip check duplicates {skip}
 end tell"#,
             file_list = file_list,
-            skip = skip_duplicates,
+            skip = !skip_duplicates,
         ),
     }
 }

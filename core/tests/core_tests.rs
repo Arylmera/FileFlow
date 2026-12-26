@@ -383,12 +383,13 @@ fn cleanup_blocked_leaves_card_untouched() {
 fn photos_script_sets_skip_flag_and_escapes() {
     let files = vec![PathBuf::from("/a/b c.jpg")];
     let yes = build_import_script(&files, Some("My \"Album\""), true);
-    assert!(yes.contains("skip check duplicates true"));
+    // "skip check" skips the check: to leave duplicates out, the check must run.
+    assert!(yes.contains("skip check duplicates false"));
     assert!(yes.contains(r#"album "My \"Album\"""#), "album name escaped");
     assert!(yes.contains(r#"POSIX file "/a/b c.jpg""#));
 
     let no = build_import_script(&files, Some("Lightroom"), false);
-    assert!(no.contains("skip check duplicates false"));
+    assert!(no.contains("skip check duplicates true"));
 }
 
 #[test]
@@ -396,7 +397,7 @@ fn photos_library_script_has_no_album() {
     let files = vec![PathBuf::from("/a/b.jpg")];
     let s = build_import_script(&files, None, true);
     assert!(s.contains("import {"));
-    assert!(s.contains("skip check duplicates true"));
+    assert!(s.contains("skip check duplicates false"));
     assert!(!s.contains("into theAlbum"), "library import must not target an album");
     assert!(!s.contains("make new album"));
 }
