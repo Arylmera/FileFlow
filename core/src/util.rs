@@ -202,23 +202,41 @@ pub fn keep_aside(path: &Path, tag: &str) -> std::io::Result<PathBuf> {
 /// The verify re-reads the *source* on purpose: a flaky card read during the copy
 /// differs from the second read and is caught. A hash computed during the copy would
 /// save that read but would bless corrupted bytes, so it is deliberately not used.
+///
+/// The file gets its real name only at the end: a copy that is cut off (no power, the disk
+/// pulled out) leaves a hidden `.fileflow-part-…` file, never something that looks complete.
 pub fn copy_verified(src: &Path, dest: &Path, len: u64) -> std::io::Result<()> {
-    std::fs::copy(src, dest)?;
-    let ok = std::fs::metadata(dest).map(|m| m.len() == len).unwrap_or(false)
-        && files_equal(src, dest, len);
-    if !ok {
-        let _ = std::fs::remove_file(dest);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "copy did not verify (size or content mismatch)",
-        ));
+    copy_verified_with(src, dest, len, |from, to| std::fs::copy(from, to))
+}
+
+fn copy_verified_with(
+    src: &Path,
+    dest: &Path,
+    len: u64,
+    copy: impl FnOnce(&Path, &Path) -> std::io::Result<u64>,
+) -> std::io::Result<()> {
+    let part = unfinished(dest.parent().unwrap_or_else(|| Path::new(".")));
+    let done = copy(src, &part).and_then(|_| {
+        if !(std::fs::metadata(&part).is_ok_and(|m| m.len() == len) && files_equal(src, &part, len)) {
+            let text = "copy did not verify (size or content mismatch)";
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, text));
+        }
+        // std::fs::copy does not keep mtime. Best-effort: a failure here isn't fatal.
+        if let Ok(meta) = std::fs::metadata(src) {
+            let mt = filetime::FileTime::from_last_modification_time(&meta);
+            let _ = filetime::set_file_mtime(&part, mt);
+        }
+        // A rename replaces what holds the name, and the copy may have taken minutes.
+        match std::fs::symlink_metadata(dest) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&part, dest),
+            Err(e) => Err(e),
+            Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "another file took this name")),
+        }
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
-    // std::fs::copy does not keep mtime. Best-effort: a failure here isn't fatal.
-    if let Ok(meta) = std::fs::metadata(src) {
-        let mt = filetime::FileTime::from_last_modification_time(&meta);
-        let _ = filetime::set_file_mtime(dest, mt);
-    }
-    Ok(())
+    done
 }
 
 /// Move `src` to `dest`, creating parent dirs, and return where the file now lives.
@@ -305,4 +323,48 @@ pub fn fmt_bytes(n: u64) -> String {
         u += 1;
     }
     if u == 0 { format!("{n} B") } else { format!("{v:.1} {}", UNITS[u]) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_copy_that_is_cut_off_never_has_the_real_name() {
+        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (src, dest) = (from.path().join("a.arw"), to.path().join("a.arw"));
+        std::fs::write(&src, b"0123456789").unwrap();
+        let half = |to: &Path| std::fs::write(to, b"01234");
+
+        // The power goes out halfway: nothing after that point runs.
+        let cut = std::panic::catch_unwind(|| {
+            copy_verified_with(&src, &dest, 10, |_, to| {
+                half(to)?;
+                panic!("no power")
+            })
+        });
+        assert!(cut.is_err());
+        let left = names(to.path());
+        assert_eq!(left.len(), 1);
+        assert!(left[0].starts_with(OWN_FILE) && is_hidden(&to.path().join(&left[0])), "{left:?}");
+        std::fs::remove_file(to.path().join(&left[0])).unwrap();
+
+        // An error, a bad copy and a name that was taken meanwhile leave nothing behind.
+        let full = |_: &Path, to: &Path| half(to).and(Err(std::io::Error::other("disk full")));
+        assert!(copy_verified_with(&src, &dest, 10, full).is_err());
+        assert!(copy_verified_with(&src, &dest, 10, |_, to| half(to).map(|()| 5)).is_err());
+        assert!(names(to.path()).is_empty());
+        let taken = |from: &Path, to: &Path| std::fs::write(&dest, b"other").and_then(|()| std::fs::copy(from, to));
+        let error = copy_verified_with(&src, &dest, 10, taken).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!((names(to.path()).len(), std::fs::read(&dest).unwrap()), (1, b"other".to_vec()));
+
+        std::fs::remove_file(&dest).unwrap();
+        copy_verified(&src, &dest, 10).unwrap();
+        assert_eq!(names(to.path()), ["a.arw"]);
+    }
 }
