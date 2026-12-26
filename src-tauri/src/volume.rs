@@ -5,7 +5,13 @@
 //! *structured* output — `diskutil`'s plist on macOS, `Win32_Volume` JSON on Windows —
 //! so an OS format tweak can't silently mis-match a card.
 
-pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, mounted_with_uuids, volume_uuid};
+pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, mounted_with_uuids, name, volume_uuid};
+
+/// A volume that is mounted as a folder has the name of that folder.
+#[cfg(not(target_os = "windows"))]
+fn folder_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 #[cfg(target_os = "macos")]
 mod imp {
@@ -26,6 +32,11 @@ mod imp {
             }
         }
         out
+    }
+
+    /// The name that Finder shows.
+    pub fn name(path: &Path) -> String {
+        super::folder_name(path)
     }
 
     /// True if `path` resolves to the boot volume (`/`). The boot disk surfaces in
@@ -73,7 +84,8 @@ mod imp {
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 
     /// `GetDriveTypeW` returns: 2 = removable (SD/USB), 3 = fixed. Declared here because
     /// windows-sys 0.59 doesn't re-export them; the values are Win32 ABI, frozen forever.
@@ -121,6 +133,20 @@ mod imp {
             .collect()
     }
 
+    /// The label of the drive, or its letter when it has none or can't be read.
+    pub fn name(path: &Path) -> String {
+        let root = path.to_string_lossy();
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        let mut label = [0u16; 261]; // MAX_PATH + 1, the size that the call asks for
+        // SAFETY: `wide` is nul-terminated, `label` has the length that is passed, and the call
+        // allows null for each answer that is not wanted.
+        let ok = unsafe {
+            GetVolumeInformationW(wide.as_ptr(), label.as_mut_ptr(), label.len() as u32, null_mut(), null_mut(), null_mut(), null_mut(), 0)
+        };
+        let len = if ok == 0 { 0 } else { label.iter().position(|c| *c == 0).unwrap_or(0) };
+        fileflow_core::windows::drive_name(&String::from_utf16_lossy(&label[..len]), &root)
+    }
+
     /// True for the Windows system drive (`%SystemDrive%`, normally `C:`). Never eject it.
     pub fn is_boot_volume(path: &Path) -> bool {
         let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -166,6 +192,9 @@ mod imp {
 
     pub fn mounted_volumes() -> HashSet<PathBuf> {
         HashSet::new()
+    }
+    pub fn name(path: &Path) -> String {
+        super::folder_name(path)
     }
     pub fn is_boot_volume(_path: &Path) -> bool {
         false

@@ -89,6 +89,14 @@ pub fn parse_win32_volumes(json: &str) -> Result<Vec<WinVolume>, String> {
         .collect())
 }
 
+/// How to call the drive at `root` (`E:\`): by its label, or by its letter when it has none.
+pub fn drive_name(label: &str, root: &str) -> String {
+    match label.trim() {
+        "" => root.trim_end_matches(['\\', '/']).to_string(),
+        label => label.to_string(),
+    }
+}
+
 /// PowerShell script that ejects the drive at `letter` (`E:`) via the Shell.Application
 /// COM object — the same mechanism as Explorer's Eject menu item, so it flushes and
 /// dismounts safely. Returns `None` unless `letter` is exactly one ASCII letter + `:`,

@@ -4,6 +4,7 @@
 //! Everything here is pure, so these tests run on every platform — the Windows code
 //! paths are exercised without needing a Windows host.
 
+use fileflow_core::windows::drive_name;
 use fileflow_core::ingest::expand_with_home;
 use fileflow_core::layout;
 use fileflow_core::windows::{
@@ -104,6 +105,13 @@ fn garbage_or_empty_json_is_an_error_not_a_panic() {
 fn unknown_drive_type_maps_to_other() {
     let json = r#"[{ "DriveLetter": "Z:", "DeviceID": "\\\\?\\Volume{11111111-2222-3333-4444-555555555555}\\", "Label": "NET", "DriveType": 4 }]"#;
     assert_eq!(parse_win32_volumes(json).unwrap()[0].kind, DriveKind::Other);
+}
+
+#[test]
+fn a_drive_without_a_label_is_called_by_its_letter() {
+    assert_eq!(drive_name("CANON", r"E:\"), "CANON");
+    assert_eq!(drive_name("", r"E:\"), "E:");
+    assert_eq!(drive_name("  ", r"E:\"), "E:");
 }
 
 // --- eject / reveal command building ----------------------------------------

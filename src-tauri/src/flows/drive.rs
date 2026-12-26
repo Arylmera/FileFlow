@@ -296,10 +296,10 @@ fn erase_drive(app: &AppHandle<impl Runtime>, report: &IngestReport) -> Vec<Fail
 }
 
 fn eject_drive(app: &AppHandle<impl Runtime>, volume_root: &Path) -> Result<(), String> {
+    let name = volume::name(volume_root); // before the eject: then there is nothing left to ask
     match ingest::eject(volume_root, EjectPolicy::Always) {
         Ok(_) => {
             emit_activity(app, "drive", "drive ejected");
-            let name = volume_root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             notify(app, false, "FileFlow — safe to remove", &format!("{name} is ejected — you can unplug it."));
             Ok(())
         }

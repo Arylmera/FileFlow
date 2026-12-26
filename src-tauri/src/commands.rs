@@ -11,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
 pub struct MountedCard {
-    pub label: String, // volume name (the /Volumes dir name)
+    pub label: String, // volume name; on Windows the drive letter when it has none
     pub path: PathBuf,
     pub uuid: Option<String>,
     pub matched: bool, // matches a configured card rule
@@ -81,11 +81,7 @@ pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
         .map(|(path, uuid)| {
             let rule = uuid.as_deref().and_then(|u| cfg.card(u));
             MountedCard {
-                label: path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string(),
+                label: volume::name(&path),
                 matched: rule.is_some(),
                 rule_label: rule.map(|r| r.label.clone()),
                 ejectable: !volume::is_boot_volume(&path),
