@@ -379,3 +379,46 @@ test("an edit made during a save is not marked as saved", async () => {
   await waitFor(() => screen.getByRole("button", { name: "✓ Saved" }));
   expect(callsOf("save_config").map((a) => (a.config as Config).folder[0].label)).toEqual(["Scans", "Scans 2"]);
 });
+
+test("the launch setting of a loaded file is applied on Save, and an error is shown", async () => {
+  await start();
+  let on = true;
+  answer("plugin:autostart|is_enabled", () => on);
+  answer("plugin:autostart|disable", () => Promise.reject("access denied"));
+  answer("plugin:dialog|open", "/rules.toml");
+  answer("import_config", config({ folder: [folder({ label: "Loaded" })], app: { ...config().app, autostart: false } }));
+  answerQuestions(true);
+  open("Settings");
+  const box = () => screen.getByLabelText<HTMLInputElement>("Launch at login");
+  await waitFor(() => expect(box().checked).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: /^Import/ }));
+  await waitFor(() => screen.getByRole("button", { name: "Save changes" }));
+  expect(callsOf("plugin:autostart|disable")).toHaveLength(0); // not before Save
+
+  open("Save changes");
+  await waitFor(() => expect(alerts().slice(-1)[0]).toMatch(/^Saved, but .*access denied$/));
+  // The next save tries again.
+  answer("plugin:autostart|disable", () => void (on = false));
+  fireEvent.click(screen.getByLabelText("Start minimized"));
+  open("Save changes");
+  await waitFor(() => expect(box().checked).toBe(false));
+  // And one with nothing new leaves the system alone.
+  const before = callsOf("plugin:autostart|is_enabled").length;
+  open("Folders");
+  fireEvent.change(screen.getByDisplayValue("Loaded"), { target: { value: "Loaded 2" } });
+  open("Save changes");
+  await waitFor(() => screen.getByRole("button", { name: "✓ Saved" }));
+  expect(callsOf("plugin:autostart|is_enabled")).toHaveLength(before);
+});
+
+test("a launch setting that can't be changed says so", async () => {
+  await start();
+  answer("plugin:autostart|enable", () => Promise.reject("access denied"));
+  open("Settings");
+  const box = screen.getByLabelText<HTMLInputElement>("Launch at login");
+  await waitFor(() => expect(box.disabled).toBe(false));
+  fireEvent.click(box);
+  await waitFor(() => expect(alerts()).toEqual(['"Launch at login" could not be changed: access denied']));
+  expect(box.checked).toBe(false);
+  screen.getByRole("button", { name: "✓ Saved" });
+});

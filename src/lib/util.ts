@@ -1,5 +1,6 @@
 // Small shared helpers: list parsing, display formatting, and the folder picker.
 import { useRef } from "react";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 const splitList = (s: string, by: string) => s.split(by).map((x) => x.trim()).filter(Boolean);
@@ -38,6 +39,12 @@ export function relTime(ts: string): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   if (s < 604800) return `${Math.round(s / 86400)}d ago`;
   return new Date(ts).toLocaleDateString();
+}
+
+/** Turn "Launch at login" on or off. Only when needed: turning it off twice is an error. */
+export async function setLaunchAtLogin(on: boolean) {
+  if ((await isEnabled()) === on) return;
+  await (on ? enable() : disable());
 }
 
 let rows = 0;
