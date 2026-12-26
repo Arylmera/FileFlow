@@ -246,7 +246,7 @@ export function newCard(): CardRule {
     name_mode: "per_date",
     cleanup: "ask",
     eject: "never",
-    extensions: ["arw", "jpg"],
+    extensions: [], // every type, as the README says
     include: "",
     exclude: "",
     routes: [],

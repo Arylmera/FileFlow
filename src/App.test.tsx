@@ -4,7 +4,7 @@ import type { Config } from "./api";
 import App from "./App";
 import { alerts, answer, answerQuestions, callsOf, card, config, folder, later, send } from "./test/backend";
 
-const open = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+const open = (name: string): void => void fireEvent.click(screen.getByRole("button", { name }));
 
 /** The app with two rules, on the Flow page. */
 async function start(p = config({ card: [card()], folder: [folder()] })) {
@@ -173,4 +173,11 @@ test("a filter with (?i), as the help suggests, is not marked as invalid", async
     type(bad);
     expect(screen.getByText("invalid"), bad).toBeTruthy();
   }
+});
+
+test("a new drive rule takes every file type, and an old rule keeps its own", async () => {
+  await start(config({ card: [card({ extensions: ["arw"] })] }));
+  open("External Drive");
+  const saved = await savedAfter(() => open("+ Add drive"));
+  expect(saved.card.map((c) => c.extensions)).toEqual([["arw"], []]);
 });
