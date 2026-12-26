@@ -35,8 +35,9 @@ fn photos_files(rule: &FolderRule) -> Vec<PathBuf> {
 /// The files that a run of `rule` offers to Photos: not those that an earlier run dealt with
 /// and left where they are.
 pub fn files_to_import(app: &AppHandle<impl Runtime>, rule: &FolderRule) -> Vec<PathBuf> {
-    let mut files = photos_files(rule);
+    // Before the scan, which takes a while: a save meanwhile may empty the memory.
     let handled = app.state::<AppState>().handled_by_photos(rule);
+    let mut files = photos_files(rule);
     let found = files.len();
     files.retain(|f| !handled.get(f).is_some_and(|stamp| stamp.matches(f)));
     if files.is_empty() && found > 0 {
@@ -132,7 +133,14 @@ pub fn import_files(
             let left_out = rep.left_out.iter().filter(|_| *skip_duplicates);
             let left = rep.imported.iter().filter(|_| *after_import == AfterImport::Leave);
             let stamp_of = |f: &PathBuf| before.iter().find(|(b, _)| *b == f).map(|(_, stamp)| (f.clone(), *stamp));
-            app.state::<AppState>().remember_photos(rule, left_out.chain(left).filter_map(stamp_of).collect());
+            let remembered = left_out.clone().chain(left).filter_map(stamp_of).collect();
+            if let Err(e) = app.state::<AppState>().remember_photos(rule, remembered) {
+                emit_activity(app, "photos", &format!("the list of handled files could not be saved: {e}"));
+            }
+            let text = "left out by Photos, not offered again until it changes";
+            for line in error_lines(left_out.map(|f| (f.as_path(), text))) {
+                emit_activity(app, "photos", &line);
+            }
             let bytes = rep.imported.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
             let archive = ingest::expand(archive_folder);
             let same = |f: &PathBuf| before.iter().any(|(b, stamp)| *b == f && stamp.matches(f));

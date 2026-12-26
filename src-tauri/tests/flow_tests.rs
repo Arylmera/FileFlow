@@ -363,6 +363,28 @@ fn the_start_does_not_wait_for_a_folder_that_gives_no_answer() {
 }
 
 #[test]
+fn a_start_that_ends_after_a_save_says_nothing_about_the_new_rules() {
+    let b = Bench::new(folder_config);
+    let h = b.app.handle();
+    h.manage(Mutex::new(WatcherHandles::default()));
+    let (give_up, answer) = std::sync::mpsc::channel::<()>();
+    let answer = Mutex::new(answer);
+    watchers::start_folders(h, move |_| answer.lock().unwrap().recv_timeout(Duration::from_secs(30)).is_err());
+    std::thread::sleep(Duration::from_millis(500));
+
+    // The start still waits for the only folder when a second rule is saved.
+    let mut cfg = b.state().snapshot();
+    let mut second = cfg.folders[0].clone();
+    (second.id, second.watch) = ("second".into(), b.path("backup").display().to_string());
+    cfg.folders.push(second);
+    b.state().save_config(cfg).unwrap();
+    watchers::rebind_in_background(h);
+    give_up.send(()).unwrap();
+    wait_for(|| b.events("watch-status").contains(&json!([true, true])));
+    assert_eq!(b.events("watch-status"), [json!([]), json!([true, true])]);
+}
+
+#[test]
 fn a_rule_runs_once_at_a_time() {
     let b = Bench::new(folder_config);
     put(&b.path("in/a.txt"), b"a");
@@ -542,6 +564,52 @@ fn what_photos_left_out_is_remembered_only_as_a_duplicate() {
     // With another action, an imported file that is still there is not one that was left.
     let b = after_a_photos_run(json!({ "after_import": "archive", "archive_folder": concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/no") }));
     assert_eq!(offered(&b.app), ["a.jpg", "c.jpg", "d.jpg"]);
+}
+
+/// Save the bench's Photos rule with this album.
+fn save_album(state: &AppState, name: &str) {
+    let mut cfg = state.snapshot();
+    let Destination::Photos { photos_album, .. } = &mut cfg.folders[0].target else { unreachable!() };
+    *photos_album = name.into();
+    state.save_config(cfg).unwrap();
+}
+
+#[test]
+fn a_rule_that_is_changed_during_its_run_keeps_the_memory_right() {
+    // During the scan: this run still goes by the old rule, and so by what that one remembers.
+    let b = after_a_photos_run(json!({ "after_import": "leave" }));
+    let old = b.state().snapshot().folders[0].clone();
+    let h = b.app.handle().clone();
+    let scan = std::thread::spawn(move || files_to_import(&h, &old));
+    std::thread::sleep(Duration::from_millis(500)); // a scan takes 1.2 s
+    save_album(&b.state(), "Other");
+    let files = scan.join().unwrap();
+    assert_eq!(files, [b.path("in/c.jpg"), b.path("in/d.jpg")]);
+
+    // During the import: its result is about a rule that is no more, also when that one returns.
+    let rule = b.state().snapshot().folders[0].clone();
+    let files = files_to_import(b.app.handle(), &rule);
+    import_files(b.app.handle(), &rule, &files, &BTreeMap::new(), |_| {
+        save_album(&b.state(), "Third");
+        Ok("1 ok\n2 ok\n3 ok\n4 ok\n".into())
+    });
+    save_album(&b.state(), "Other");
+    assert_eq!(offered(&b.app).len(), 4);
+}
+
+#[test]
+fn the_user_hears_which_files_photos_does_not_get_again() {
+    let b = after_a_photos_run(json!({ "after_import": "leave" }));
+    let told = |text: &str| b.activity().iter().any(|a| a.contains(text));
+    assert!(told("b.jpg: left out by Photos, not offered again until it changes"), "{:?}", b.activity());
+    assert!(!told("could not be saved"));
+
+    // A folder in the place of the file: it can't be written.
+    std::fs::remove_file(b.path("photos.json")).unwrap();
+    std::fs::create_dir(b.path("photos.json")).unwrap();
+    let rule = b.state().snapshot().folders[0].clone();
+    import_files(b.app.handle(), &rule, &[b.path("in/c.jpg")], &BTreeMap::new(), |_| Ok("1 none\n".into()));
+    assert!(told("could not be saved"), "{:?}", b.activity());
 }
 
 #[test]

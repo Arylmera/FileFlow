@@ -66,20 +66,22 @@ pub struct MonthStats {
 #[derive(Default, Serialize, Deserialize)]
 pub struct UndoStore {
     pub batches: HashMap<String, Vec<Moved>>, // rule_key -> last move
+    /// With what each file was when it was put back. Older versions stored only the paths: those
+    /// have no stamp until a run needs it (see [`AppState::ignored`]).
     #[serde(deserialize_with = "ignored_files")]
-    pub ignored: HashMap<PathBuf, Stamp>,
+    pub ignored: HashMap<PathBuf, Option<Stamp>>,
 }
 
-/// Older versions stored only the paths. Such a file counts as put back the way it is now.
-fn ignored_files<'de, D: Deserializer<'de>>(from: D) -> Result<HashMap<PathBuf, Stamp>, D::Error> {
+/// Looks at no file: this runs before the window opens, and a share that is gone takes long.
+fn ignored_files<'de, D: Deserializer<'de>>(from: D) -> Result<HashMap<PathBuf, Option<Stamp>>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Stored {
         Paths(Vec<PathBuf>),
-        Stamps(HashMap<PathBuf, Stamp>),
+        Stamps(HashMap<PathBuf, Option<Stamp>>),
     }
     Ok(match Stored::deserialize(from)? {
-        Stored::Paths(paths) => paths.into_iter().filter_map(|p| Some((p.clone(), Stamp::of(&p).ok()?))).collect(),
+        Stored::Paths(paths) => paths.into_iter().map(|p| (p, None)).collect(),
         Stored::Stamps(stamps) => stamps,
     })
 }
@@ -199,8 +201,8 @@ impl AppState {
         config.fill_ids();
         self.may_write(&self.config_path)?;
         config.save(&self.config_path).map_err(|e| e.to_string())?;
-        self.forget_photos(&config);
-        *self.config.lock().unwrap() = config;
+        *self.config.lock().unwrap() = config.clone();
+        self.forget_photos(&config); // last: a run that ends now goes by the new config
         Ok(())
     }
 
@@ -234,17 +236,15 @@ impl AppState {
     }
 
     fn save_undo(&self, store: &UndoStore) {
-        self.save_json(&self.undo_path, store);
+        let _ = self.save_json(&self.undo_path, store); // logged
     }
 
-    fn save_json(&self, path: &Path, value: &impl Serialize) {
-        let written = serde_json::to_vec(value)
+    fn save_json(&self, path: &Path, value: &impl Serialize) -> Result<(), String> {
+        serde_json::to_vec(value)
             .map_err(|e| e.to_string())
             .and_then(|bytes| self.may_write(path).map(|()| bytes))
-            .and_then(|bytes| write_atomic(path, &bytes).map_err(|e| e.to_string()));
-        if let Err(e) = written {
-            tracing::warn!("could not save {}: {e}", path.display());
-        }
+            .and_then(|bytes| write_atomic(path, &bytes).map_err(|e| e.to_string()))
+            .inspect_err(|e| tracing::warn!("could not save {}: {e}", path.display()))
     }
 
     /// The files that `rule`, as it is now, has already dealt with and left in place.
@@ -254,20 +254,30 @@ impl AppState {
     }
 
     /// Add to what [`Self::handled_by_photos`] returns. Files that are gone are dropped, but not
-    /// when the whole watch folder is: a share that is away comes back.
-    pub fn remember_photos(&self, rule: &FolderRule, files: Vec<(PathBuf, Stamp)>) {
+    /// when the whole watch folder is: a share that is away comes back. When the user changed
+    /// the rule during its run, nothing is added.
+    pub fn remember_photos(&self, rule: &FolderRule, files: Vec<(PathBuf, Stamp)>) -> Result<(), String> {
         if files.is_empty() {
-            return;
+            return Ok(());
         }
-        let mut known = self.handled_by_photos(rule);
-        known.extend(files);
-        let gone: Vec<PathBuf> = known.keys().filter(|f| matches!(f.try_exists(), Ok(false))).cloned().collect();
-        if expand(&rule.watch).is_dir() {
-            known.retain(|f, _| !gone.contains(f));
+        let mut gone: Vec<PathBuf> = self.handled_by_photos(rule).into_keys().collect();
+        gone.retain(|f| matches!(f.try_exists(), Ok(false)));
+        if !expand(&rule.watch).is_dir() {
+            gone.clear();
         }
         let mut photos = self.photos.lock().unwrap();
-        photos.insert(rule.id.clone(), HandledFiles { target: rule.target.clone(), files: known });
-        self.save_json(&self.photos_path, &*photos);
+        if !self.snapshot().folders.iter().any(|r| r.id == rule.id && r.target == rule.target) {
+            return Ok(());
+        }
+        let handled = photos
+            .entry(rule.id.clone())
+            .or_insert_with(|| HandledFiles { target: rule.target.clone(), files: HashMap::new() });
+        if handled.target != rule.target {
+            *handled = HandledFiles { target: rule.target.clone(), files: HashMap::new() };
+        }
+        handled.files.retain(|f, _| !gone.contains(f));
+        handled.files.extend(files);
+        self.save_json(&self.photos_path, &*photos)
     }
 
     /// A rule that is gone, or does something else with its files now, starts afresh.
@@ -276,7 +286,7 @@ impl AppState {
         let before = photos.len();
         photos.retain(|id, h| config.folders.iter().any(|r| r.id == *id && r.target == h.target));
         if photos.len() != before {
-            self.save_json(&self.photos_path, &*photos);
+            let _ = self.save_json(&self.photos_path, &*photos); // logged
         }
     }
 
@@ -307,9 +317,26 @@ impl AppState {
         self.undo.lock().unwrap().batches.keys().cloned().collect()
     }
 
-    /// Files the folder watcher must leave alone (an undo put them back).
+    /// Files the folder watcher must leave alone (an undo put them back). One from an older
+    /// version counts as put back the way it is now; it is dropped when it is gone, but not when
+    /// its folder is too: a share that is away comes back.
     pub fn ignored(&self) -> HashMap<PathBuf, Stamp> {
-        self.undo.lock().unwrap().ignored.clone()
+        let known = self.undo.lock().unwrap().ignored.clone();
+        let unknown: Vec<_> = known.iter().filter(|(_, s)| s.is_none()).map(|(p, _)| p.clone()).collect();
+        if unknown.is_empty() {
+            return known.into_iter().filter_map(|(p, s)| Some((p, s?))).collect();
+        }
+        let now: Vec<_> = unknown.into_iter().map(|p| (Stamp::of(&p).ok(), p.parent().is_some_and(Path::is_dir), p)).collect();
+        let mut u = self.undo.lock().unwrap();
+        for (stamp, folder_is_there, path) in now {
+            if stamp.is_none() && folder_is_there {
+                u.ignored.remove(&path);
+            } else {
+                u.ignored.insert(path, stamp);
+            }
+        }
+        self.save_undo(&u);
+        u.ignored.iter().filter_map(|(p, s)| Some((p.clone(), (*s)?))).collect()
     }
 
     /// Add files to the ignore set. Entries for files that have since gone or changed (the
@@ -317,8 +344,8 @@ impl AppState {
     /// is *about* to restore can be registered ahead of the files arriving.
     pub fn add_ignored(&self, paths: impl IntoIterator<Item = (PathBuf, Stamp)>) {
         let mut u = self.undo.lock().unwrap();
-        u.ignored.retain(|p, stamp| stamp.matches(p));
-        u.ignored.extend(paths);
+        u.ignored.retain(|p, stamp| stamp.is_none_or(|s| s.matches(p)));
+        u.ignored.extend(paths.into_iter().map(|(p, stamp)| (p, Some(stamp))));
         self.save_undo(&u);
     }
 
@@ -508,7 +535,27 @@ mod tests {
         std::fs::write(dir.path().join("undo.json"), old.to_string()).unwrap();
         let (state, problems) = AppState::open(dir.path().join("config.toml"));
         assert!(problems.is_empty(), "{problems:?}");
+        // The start looks at none of them: they can be on a share that gives no answer.
+        assert!(state.undo.lock().unwrap().ignored.values().all(Option::is_none));
+        assert_eq!(state.undo.lock().unwrap().ignored.len(), 2);
         assert_eq!(state.ignored(), HashMap::from([(kept.clone(), Stamp::of(&kept).unwrap())]));
+    }
+
+    #[test]
+    fn an_ignored_file_on_a_share_that_is_away_stays_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let (share, away) = (dir.path().join("share"), dir.path().join("away"));
+        std::fs::create_dir(&away).unwrap();
+        std::fs::write(away.join("kept.jpg"), b"x").unwrap();
+        let kept = share.join("kept.jpg");
+        let old = serde_json::json!({ "batches": {}, "ignored": [kept] });
+        std::fs::write(dir.path().join("undo.json"), old.to_string()).unwrap();
+        let (state, _) = AppState::open(dir.path().join("config.toml"));
+        assert!(state.ignored().is_empty());
+        state.add_ignored([]); // writes the file
+        std::fs::rename(&away, &share).unwrap();
+        let (state, _) = AppState::open(dir.path().join("config.toml"));
+        assert_eq!(state.ignored().into_keys().collect::<Vec<_>>(), [kept]);
     }
 
     fn names(dir: &Path) -> Vec<String> {

@@ -32,6 +32,9 @@ pub struct WatcherHandles {
     _folders: Vec<notify::RecommendedWatcher>,
     /// Per folder rule (by index): is it being watched right now?
     watched: Vec<bool>,
+    /// How many times the list of rules changed. A binding that began before the last change
+    /// must not say anything about the new list.
+    changes: u64,
 }
 
 /// Set up the watchers and their worker threads. Call once, after [`AppState`] is managed.
@@ -94,10 +97,22 @@ pub fn start_folders<R: Runtime>(app: &AppHandle<R>, is_there: impl Fn(&Path) ->
     std::thread::spawn(move || {
         let _turn = binding_turn();
         let handles = app.state::<Mutex<WatcherHandles>>();
+        let changes = handles.lock().unwrap().changes;
         let watched = bind_folders(&app, is_there, |w| handles.lock().unwrap()._folders.push(w));
-        handles.lock().unwrap().watched = watched;
-        let _ = app.emit("watch-status", folder_watch_status(&app));
+        tell_watched(&app, watched, changes);
     });
+}
+
+/// Keep and send which folders are watched, unless the rules changed since `changes` was read.
+fn tell_watched(app: &AppHandle<impl Runtime>, watched: Vec<bool>, changes: u64) {
+    if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
+        let mut h = handles.lock().unwrap();
+        if h.changes != changes {
+            return; // the binding for the new rules waits for its turn
+        }
+        h.watched = watched.clone();
+    }
+    let _ = app.emit("watch-status", watched);
 }
 
 /// One binding at a time, each from the config of its own moment: the last has the last word.
@@ -201,7 +216,9 @@ fn watch_folder(app: AppHandle<impl Runtime>, rule: FolderRule, folder: &Path) -
 /// takes many seconds to give up on a share that is gone. The old watchers work until then.
 pub fn rebind_in_background(app: &AppHandle<impl Runtime>) {
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
-        handles.lock().unwrap().watched.clear(); // it follows the old list
+        let mut h = handles.lock().unwrap();
+        h.watched.clear(); // it follows the old list
+        h.changes += 1;
     }
     let _ = app.emit("watch-status", Vec::<bool>::new());
     let app = app.clone();
@@ -212,14 +229,14 @@ pub fn rebind_in_background(app: &AppHandle<impl Runtime>) {
 /// watchers, which stops their workers.
 pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
     let _turn = binding_turn();
+    let handles = app.try_state::<Mutex<WatcherHandles>>();
+    let changes = handles.as_ref().map_or(0, |h| h.lock().unwrap().changes);
     let mut fresh = Vec::new();
     let watched = bind_folders(app, |folder| folder.is_dir(), |w| fresh.push(w));
-    if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
-        let mut h = handles.lock().unwrap();
-        h._folders = fresh;
-        h.watched = watched;
+    if let Some(handles) = handles {
+        handles.lock().unwrap()._folders = fresh;
     }
-    let _ = app.emit("watch-status", folder_watch_status(app));
+    tell_watched(app, watched, changes);
 }
 
 /// List the drives on each poke, and tell the window and the worker when they changed. Apart
@@ -255,8 +272,10 @@ fn volume_worker(app: AppHandle<impl Runtime>, pokes: mpsc::Receiver<()>) {
             now = later;
         }
         // A mount/unmount can bring a watched folder (NAS share, external drive)
-        // into or out of existence — rebind so it's picked up without a restart.
-        rebind_folders(&app);
+        // into or out of existence — rebind so it's picked up without a restart. Apart, as a
+        // share that is gone would hold up the import of the drive.
+        let h = app.clone();
+        std::thread::spawn(move || rebind_folders(&h));
         for v in now.difference(&seen).cloned().collect::<Vec<_>>() {
             handle_volume(&app, &v);
         }

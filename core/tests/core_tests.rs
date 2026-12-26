@@ -987,7 +987,7 @@ fn only_a_clear_answer_of_photos_counts_as_imported() {
     assert_eq!(rep.imported, files[..1]);
     assert_eq!(rep.failed, [(files[2].clone(), "-43 File not found".to_string())]);
     assert_eq!(rep.unconfirmed, [&files[1..2], &files[3..]].concat());
-    assert_eq!(rep.left_out, [&files[1..2], &files[3..5]].concat(), "a missing or garbled line is no answer");
+    assert_eq!(rep.left_out, files[1..2], "only `none` says so: the others are in doubt");
 
     let silent = import_to_photos(&files, &library, true, |_| Ok(String::new())).unwrap();
     assert!(silent.imported.is_empty() && silent.unconfirmed.len() == 7 && silent.left_out.is_empty(), "no answer confirms nothing");
