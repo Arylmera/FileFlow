@@ -40,7 +40,7 @@ function buildNodes(
     } else {
       nodes.set(key, {
         label: trunc(key),
-        sub: subOf(l),
+        sub: trunc(subOf(l), 34),
         full: key,
         y: PAD + nodes.size * ROW_H,
       });
@@ -92,7 +92,8 @@ export function FlowGraph({
               className={`fg-edge${selected ? " sel" : ""}`}
               role="button"
               tabIndex={0}
-              aria-label={`${l.label}: ${l.source} → ${l.dest}`}
+              aria-pressed={selected}
+              aria-label={`${l.label}: ${l.source} → ${l.dest}, ${l.run ? `last run ${status}` : "never run"}`}
               onClick={select}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -117,7 +118,7 @@ export function FlowGraph({
               <circle className={`fg-status d-${status}`} cx={DST_X - 7} cy={y2} r="4" />
               {selected && (
                 <text className="fg-action" x={mx} y={(y1 + y2) / 2 - 8} textAnchor="middle">
-                  {l.label} · {l.action}
+                  {l.action}
                 </text>
               )}
             </g>

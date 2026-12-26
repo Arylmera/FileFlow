@@ -165,8 +165,8 @@ export function FlowView({
         <div>
           <h2>Flow</h2>
           <p className="subtitle">
-            Every automation, from where files come from to where they land. Health and counts come
-            from each rule's last run.
+            Every automation, from where files come from to where they land. Health comes from each
+            rule's last run; counts add up the recorded runs.
           </p>
         </div>
         <div className="seg" role="group" aria-label="View">

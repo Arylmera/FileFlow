@@ -130,7 +130,7 @@ export default function App() {
           <span>
             {progress.label}: {progress.done}/{progress.total}
           </span>
-          <progress value={progress.done} max={progress.total} />
+          <progress aria-label={progress.label} value={progress.done} max={progress.total} />
         </div>
       )}
 
