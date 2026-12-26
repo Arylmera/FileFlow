@@ -134,7 +134,13 @@ fn eject_script_rejects_anything_but_a_drive_letter() {
 
 #[test]
 fn explorer_select_arg_wraps_the_path() {
-    assert_eq!(explorer_select_arg(r"C:\Users\g\Pictures\a.jpg"), r"/select,C:\Users\g\Pictures\a.jpg");
+    let arg = |path: &str| explorer_select_arg(path);
+    assert_eq!(arg(r"C:\Users\g\a.jpg").unwrap(), r#"/select,"C:\Users\g\a.jpg""#);
+    // "~/Pictures/In, out" after the home folder is filled in: both kinds of slash.
+    let home = fileflow_core::ingest::expand_with_home("~/Pictures/In, out", Some(r"C:\Users\g"));
+    assert_eq!(arg(home.to_str().unwrap()).unwrap(), r#"/select,"C:\Users\g\Pictures\In, out""#);
+    assert_eq!(arg("//nas/Photos").unwrap(), r#"/select,"\\nas\Photos""#);
+    assert_eq!(arg(r#"C:\a" /root,"C:\b"#), None);
 }
 
 // --- Windows-safe folder / file names ----------------------------------------

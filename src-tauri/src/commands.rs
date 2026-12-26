@@ -235,9 +235,10 @@ fn reveal(p: &std::path::Path) -> std::io::Result<std::process::Child> {
 
 #[cfg(target_os = "windows")]
 fn reveal(p: &std::path::Path) -> std::io::Result<std::process::Child> {
-    std::process::Command::new("explorer")
-        .arg(fileflow_core::windows::explorer_select_arg(&p.to_string_lossy()))
-        .spawn()
+    use std::os::windows::process::CommandExt;
+    let select = fileflow_core::windows::explorer_select_arg(&p.to_string_lossy())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a path can't hold a quote"))?;
+    std::process::Command::new("explorer").raw_arg(select).spawn()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

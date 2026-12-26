@@ -111,9 +111,11 @@ pub fn eject_script(letter: &str) -> Option<String> {
     ))
 }
 
-/// The single argument Explorer expects to open a folder with `path` selected.
-pub fn explorer_select_arg(path: &str) -> String {
-    format!("/select,{path}")
+/// The arguments that make Explorer open a folder with `path` selected, as raw text: Explorer
+/// has its own rules for quotes. It knows only `\\`, and for a path it can't read it opens some
+/// other folder without a word. `None` for a path with a quote, which no Windows path has.
+pub fn explorer_select_arg(path: &str) -> Option<String> {
+    (!path.contains('"')).then(|| format!("/select,\"{}\"", path.replace('/', "\\")))
 }
 
 /// Names Windows reserves at any extension (CON.txt is as invalid as CON).
