@@ -6,12 +6,10 @@ import type { Config, MountedCard } from "../api";
 
 export function StatusView({
   config,
-  onNameCard,
-  onImported,
+  onImportDrive,
 }: {
   config: Config;
-  onNameCard: (uuid: string, label: string) => Promise<void>;
-  onImported: () => void;
+  onImportDrive: (uuid: string, label: string, askNames: boolean) => Promise<void>;
 }) {
   const [cards, setCards] = useState<MountedCard[] | null>(null); // null: not read yet
   const lastRefresh = useRef(0);
@@ -34,12 +32,7 @@ export function StatusView({
   async function importNow(uuid: string) {
     const rule = config.card.find((c) => c.uuid.toLowerCase() === uuid.toLowerCase());
     try {
-      if (rule?.prompt_name) {
-        await onNameCard(uuid, rule.label);
-      } else {
-        await api.runIngestNow(uuid, {});
-        onImported();
-      }
+      await onImportDrive(uuid, rule?.label ?? "", rule?.prompt_name ?? false);
     } catch (e) {
       alert(String(e));
     }

@@ -108,12 +108,12 @@ function buildLanes(config: Config, runs: api.RunRecord[]): Lane[] {
 export function FlowView({
   config,
   dirty,
-  onNameCard,
+  onImportDrive,
   onNavigate,
 }: {
   config: Config;
   dirty: boolean; // unsaved edits: lane indices may not match the saved rules the backend runs
-  onNameCard: (uuid: string, label: string) => Promise<void>;
+  onImportDrive: (uuid: string, label: string, askNames: boolean) => Promise<void>;
   onNavigate: (t: "cards" | "folders") => void;
 }) {
   const [runs, setRuns] = useState<api.RunRecord[]>([]);
@@ -140,11 +140,7 @@ export function FlowView({
     }
     try {
       if (l.kind === "drive" && l.cardUuid) {
-        if (l.promptName) {
-          await onNameCard(l.cardUuid, l.label);
-        } else {
-          await api.runIngestNow(l.cardUuid, {});
-        }
+        await onImportDrive(l.cardUuid, l.label, l.promptName);
       } else if (l.folderIndex != null) {
         // A Photos rule that prompts for a name surfaces the form via the photos-ready event.
         await api.runFolderNow(l.folderIndex);

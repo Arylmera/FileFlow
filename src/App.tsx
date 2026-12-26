@@ -75,10 +75,11 @@ export default function App() {
     }
   }
 
-  // Ask for the names of a drive import. Reading the dates takes a while on a full card and
-  // the window stays live, so one request runs at a time, and its answer never replaces a
-  // form that opened in the meantime (a drive or an export arrived) and may hold typed names.
-  async function nameCard(uuid: string, label: string) {
+  // "Import now" and "Run now" for a drive. Reading the dates for the names takes a while on
+  // a full card and the window stays live, so one request runs at a time, and its answer never
+  // replaces a form that opened in the meantime and may hold typed names.
+  async function importDrive(uuid: string, label: string, askNames: boolean) {
+    if (!askNames) return api.runIngestNow(uuid, {});
     if (preparingRef.current) return;
     preparingRef.current = true;
     setPreparing(label);
@@ -138,15 +139,14 @@ export default function App() {
           <FlowView
             config={config}
             dirty={dirty}
-            onNameCard={nameCard}
+            onImportDrive={importDrive}
             onNavigate={setTab}
           />
         )}
         {tab === "status" && (
           <StatusView
             config={config}
-            onNameCard={nameCard}
-            onImported={() => api.getActivity(100).then(setActivity)}
+            onImportDrive={importDrive}
           />
         )}
         {tab === "cards" && <CardsView config={config} patch={patchConfig} />}
