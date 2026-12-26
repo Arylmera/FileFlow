@@ -84,10 +84,14 @@ export default function App() {
   }
   const naming = namings[0];
 
+  // The rules as they are now, for code that waited.
+  const current = useRef(config);
+  current.current = config;
+
   async function save() {
     try {
       await api.saveConfig(config);
-      setDirty(false);
+      if (current.current === config) setDirty(false); // else there are newer edits
     } catch (e) {
       // e.g. an invalid include/exclude regex rejected by save_config.
       alert(`Couldn't save: ${e}`);

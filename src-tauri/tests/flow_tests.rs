@@ -80,6 +80,14 @@ impl Bench {
     }
 }
 
+/// Wait for the work of another thread; the check after it says what is missing.
+fn wait_for(done: impl Fn() -> bool) {
+    let limit = Instant::now() + Duration::from_secs(40);
+    while !done() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// Write a file dated 2026-06-20 (old enough for the "still being written" check).
 fn put(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
@@ -289,12 +297,34 @@ fn a_file_dropped_in_a_watched_folder_is_moved() {
     assert_eq!(b.events("watch-status"), vec![json!([true, false])]);
 
     std::fs::write(b.path("in/new.txt"), b"new").unwrap();
-    let limit = Instant::now() + Duration::from_secs(40);
-    while b.state().recent_runs(1).is_empty() && Instant::now() < limit {
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    wait_for(|| !b.state().recent_runs(1).is_empty());
     assert_eq!(b.last_run().ok, 1);
     assert!(!b.path("in/new.txt").exists());
+}
+
+#[test]
+fn a_save_does_not_wait_for_the_folders() {
+    let b = Bench::new(folder_config);
+    let h = b.app.handle();
+    h.manage(Mutex::new(WatcherHandles::default()));
+    watchers::rebind_folders(h);
+
+    // The rule moves to the second place, and a rule with no folder takes the first.
+    let mut cfg = b.state().snapshot();
+    let mut missing = cfg.folders[0].clone();
+    (missing.id, missing.watch) = ("missing".into(), b.path("missing").display().to_string());
+    cfg.folders.insert(0, missing);
+    b.state().save_config(cfg).unwrap();
+
+    // Until the new watchers are there, the old one runs its own rule, not the first one.
+    std::fs::write(b.path("in/old.txt"), b"old").unwrap();
+    wait_for(|| !b.state().recent_runs(1).is_empty());
+    assert_eq!((b.last_run().ok, b.path("in/old.txt").exists()), (1, false));
+
+    watchers::rebind_in_background(h);
+    wait_for(|| b.events("watch-status").len() == 2);
+    assert_eq!(b.events("watch-status")[1], json!([false, true]));
+    assert_eq!(watchers::folder_watch_status(h), vec![false, true]);
 }
 
 #[test]

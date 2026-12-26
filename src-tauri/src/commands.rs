@@ -68,7 +68,7 @@ pub fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -
     let settings = config.app.clone();
     state.save_config(config)?;
     crate::apply_window_mode(&app, &settings);
-    watchers::rebind_folders(&app); // pick up added/removed/re-pointed folder rules without a restart
+    watchers::rebind_in_background(&app); // pick up added/removed/re-pointed folder rules without a restart
     Ok(())
 }
 

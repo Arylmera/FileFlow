@@ -365,3 +365,17 @@ test("a drive can't be ejected while its dates are read", async () => {
   dates.resolve(oneDate);
   await waitFor(() => expect(locked()).toEqual([false, false]));
 });
+
+test("an edit made during a save is not marked as saved", async () => {
+  await start();
+  open("Folders");
+  fireEvent.change(screen.getByDisplayValue("Sorter"), { target: { value: "Scans" } });
+  const saving = later<void>();
+  answer("save_config", () => saving.promise);
+  open("Save changes");
+  fireEvent.change(screen.getByDisplayValue("Scans"), { target: { value: "Scans 2" } });
+  await act(async () => saving.resolve());
+  open("Save changes");
+  await waitFor(() => screen.getByRole("button", { name: "✓ Saved" }));
+  expect(callsOf("save_config").map((a) => (a.config as Config).folder[0].label)).toEqual(["Scans", "Scans 2"]);
+});

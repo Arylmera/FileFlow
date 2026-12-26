@@ -35,7 +35,7 @@ pub struct WatcherHandles {
 /// Set up the watchers and their worker threads. Call once, after [`AppState`] is managed.
 ///
 /// Folder watchers bind to their configured paths here and are re-bound on every
-/// `save_config` via [`rebind_folders`], so adding/removing/re-pointing a folder rule
+/// `save_config` via [`rebind_in_background`], so adding/removing/re-pointing a folder rule
 /// takes effect live without an app restart.
 pub fn start(app: &tauri::App<impl Runtime>) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
@@ -131,13 +131,13 @@ fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::Recommen
     let mut watchers = Vec::new();
     let folders = app.state::<AppState>().snapshot().folders;
     let mut watched = vec![false; folders.len()];
-    for (i, rule) in folders.iter().enumerate() {
+    for (i, rule) in folders.into_iter().enumerate() {
         let folder = ingest::expand(&rule.watch);
         if !folder.is_dir() {
             continue; // re-tried on the next mount change (see volume_worker)
         }
         let (ftx, frx) = mpsc::channel::<()>();
-        let own = nested_output(rule);
+        let own = nested_output(&rule);
         let mut w = match notify::recommended_watcher(move |event| {
             if !is_own_work(&event, &own) {
                 let _ = ftx.send(());
@@ -155,17 +155,29 @@ fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::Recommen
             continue;
         }
         let h = app.clone();
-        std::thread::spawn(move || folder_worker(h, i, frx));
+        std::thread::spawn(move || folder_worker(h, rule.id, frx));
         watchers.push(w);
         watched[i] = true;
     }
     (watchers, watched)
 }
 
-/// Re-bind folder watchers from the current config (call after `save_config`). Replacing
-/// the stored handles drops the old watchers, which stops their workers; new workers pick
-/// up the updated rule list.
+/// [`rebind_folders`] for a caller that can't wait: each folder is looked at, and the system
+/// takes many seconds to give up on a share that is gone. The old watchers work until then.
+pub fn rebind_in_background(app: &AppHandle<impl Runtime>) {
+    if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
+        handles.lock().unwrap().watched.clear(); // it follows the old list
+    }
+    let app = app.clone();
+    std::thread::spawn(move || rebind_folders(&app));
+}
+
+/// Re-bind folder watchers from the current config. Replacing the stored handles drops the old
+/// watchers, which stops their workers.
 pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
+    // One at a time, each from the config of its own moment: so the last one has the last word.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (fresh, watched) = build_folder_watchers(app);
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
         let mut h = handles.lock().unwrap();
@@ -195,8 +207,9 @@ fn volume_worker(app: AppHandle<impl Runtime>, rx: mpsc::Receiver<()>) {
     }
 }
 
-/// Handle the folder rule at `index` after 3s of quiet (a Lightroom/Finder write burst).
-fn folder_worker(app: AppHandle<impl Runtime>, index: usize, rx: mpsc::Receiver<()>) {
+/// Handle the folder rule with this ID after 3s of quiet (a Lightroom/Finder write burst). Not
+/// by its place in the list: until the new watchers are ready, the old ones see a new list.
+fn folder_worker(app: AppHandle<impl Runtime>, id: String, rx: mpsc::Receiver<()>) {
     loop {
         if rx.recv().is_err() {
             break;
@@ -211,7 +224,10 @@ fn folder_worker(app: AppHandle<impl Runtime>, index: usize, rx: mpsc::Receiver<
         if !auto_allowed(&app) {
             continue;
         }
-        run_now(&app, index);
+        let index = app.state::<AppState>().snapshot().folders.iter().position(|r| r.id == id);
+        if let Some(index) = index {
+            run_now(&app, index);
+        }
     }
 }
 
