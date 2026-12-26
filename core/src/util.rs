@@ -1,8 +1,12 @@
 //! Small filename predicates shared by the ingest and Photos scanners.
 
 use regex::Regex;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// How the names of the files that FileFlow makes for itself begin.
+pub const OWN_FILE: &str = ".fileflow-";
 
 /// Compiled include/exclude regex filter on a file *name* (feature: whitelist/blacklist).
 ///
@@ -120,6 +124,49 @@ pub fn files_equal(a: &Path, b: &Path, len: u64) -> bool {
         remaining -= n as u64;
     }
     true
+}
+
+/// A new hidden name in `dir` for a file that is not finished: scans and watchers leave it alone.
+fn unfinished(dir: &Path) -> PathBuf {
+    static FILES: AtomicUsize = AtomicUsize::new(0);
+    let n = FILES.fetch_add(1, Ordering::Relaxed);
+    dir.join(format!("{OWN_FILE}part-{}-{n}", std::process::id()))
+}
+
+/// Replace the contents of `path` in one step: a crash or a full disk leaves the old file
+/// whole, never a half-written one.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Through a link, so a config kept elsewhere stays there.
+    let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = unfinished(path.parent().unwrap_or_else(|| Path::new(".")));
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Copy a file that can't be read as it should be to `name.damaged-1.ext` (or -2, …) beside
+/// it, so the next save can't destroy the only copy. A second call finds the copy it made.
+pub fn keep_aside(path: &Path) -> std::io::Result<PathBuf> {
+    let len = std::fs::metadata(path)?.len();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let mut n = 1;
+    loop {
+        let copy = path.with_file_name(format!("{stem}.damaged-{n}{ext}"));
+        match std::fs::metadata(&copy) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                copy_verified(path, &copy, len)?;
+                return Ok(copy);
+            }
+            Err(e) => return Err(e),
+            Ok(m) if m.len() == len && files_equal(path, &copy, len) => return Ok(copy),
+            Ok(_) => n += 1,
+        }
+    }
 }
 
 /// Copy `src` (of `len` bytes) to the free path `dest`, then verify size + every byte

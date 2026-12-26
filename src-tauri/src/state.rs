@@ -4,6 +4,7 @@
 use fileflow_core::config::{CardRule, Config};
 use fileflow_core::folder::Moved;
 use fileflow_core::ingest::IngestReport;
+use fileflow_core::util::{keep_aside, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
@@ -90,9 +91,63 @@ pub struct AppState {
     pub deferred: AtomicBool,
     pub undo: Mutex<UndoStore>,
     pub undo_path: PathBuf,
+    /// Files that could not be read at the start and have no copy yet: they must not be written.
+    unread: Mutex<HashSet<PathBuf>>,
+}
+
+/// What a file holds, or the default when there is none. A file that can't be read or
+/// understood also gives the default, after a copy of it was put aside; `problem` then says
+/// what happened, and `unread` gets the file when even the copy failed.
+fn read_or_default<T: Default>(
+    path: &Path,
+    parse: impl Fn(&Path) -> Result<T, String>,
+    problems: &mut Vec<String>,
+    unread: &mut HashSet<PathBuf>,
+) -> T {
+    parse(path).unwrap_or_else(|e| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        problems.push(match keep_aside(path) {
+            Ok(copy) => format!("{name} could not be read: {e}\n\nFileFlow kept a copy of it: {}", copy.display()),
+            Err(copy_error) => {
+                unread.insert(path.to_path_buf());
+                format!("{name} could not be read ({e}) and not copied ({copy_error}). FileFlow will not write to it.")
+            }
+        });
+        T::default()
+    })
 }
 
 impl AppState {
+    /// Load everything beside `config_path`. The list says what could not be read, for the user.
+    pub fn open(config_path: PathBuf) -> (Self, Vec<String>) {
+        let (mut problems, mut unread) = (Vec::new(), HashSet::new());
+        let load = |p: &Path| Config::load(p).map_err(|e| e.to_string());
+        let mut config = read_or_default(&config_path, load, &mut problems, &mut unread);
+        config.app.ensure_reachable();
+        let mut state = AppState::new(config, config_path);
+        state.undo = Mutex::new(read_or_default(&state.undo_path, load_undo, &mut problems, &mut unread));
+        state.unread = Mutex::new(unread);
+        (state, problems)
+    }
+
+    /// Before a write: a file that could not be read must have its copy first.
+    fn may_write(&self, path: &Path) -> Result<(), String> {
+        let mut unread = self.unread.lock().unwrap();
+        if unread.contains(path) {
+            keep_aside(path).map_err(|e| format!("{} can't be read or copied ({e}), so it is left as it is", path.display()))?;
+            unread.remove(path);
+        }
+        Ok(())
+    }
+
+    /// Write `config` to disk and use it from now on.
+    pub fn save_config(&self, config: Config) -> Result<(), String> {
+        self.may_write(&self.config_path)?;
+        config.save(&self.config_path).map_err(|e| e.to_string())?;
+        *self.config.lock().unwrap() = config;
+        Ok(())
+    }
+
     pub fn new(config: Config, config_path: PathBuf) -> Self {
         // runs.jsonl sits beside config.toml; seed memory from it so history survives restarts.
         let runs_path = config_path
@@ -101,10 +156,7 @@ impl AppState {
             .join("runs.jsonl");
         let runs = load_runs(&runs_path);
         let undo_path = runs_path.with_file_name("undo.json");
-        let undo = std::fs::read(&undo_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let undo = load_undo(&undo_path).unwrap_or_default();
         AppState {
             config: Mutex::new(config),
             pending: Mutex::new(HashMap::new()),
@@ -116,14 +168,17 @@ impl AppState {
             deferred: AtomicBool::new(false),
             undo: Mutex::new(undo),
             undo_path,
+            unread: Mutex::default(),
         }
     }
 
     fn save_undo(&self, store: &UndoStore) {
-        if let Ok(bytes) = serde_json::to_vec(store) {
-            if let Err(e) = std::fs::write(&self.undo_path, bytes) {
-                tracing::warn!("could not save undo state: {e}");
-            }
+        let written = serde_json::to_vec(store)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| self.may_write(&self.undo_path).map(|()| bytes))
+            .and_then(|bytes| write_atomic(&self.undo_path, &bytes).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            tracing::warn!("could not save undo state: {e}");
         }
     }
 
@@ -237,6 +292,15 @@ impl AppState {
     }
 }
 
+/// Read `undo.json`; a missing file is an empty store.
+fn load_undo(path: &Path) -> Result<UndoStore, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UndoStore::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Read `runs.jsonl`, skipping any unparseable line, keeping the most recent `RUN_CAP`.
 /// A missing file is the normal first-run case and yields an empty history.
 fn load_runs(path: &Path) -> VecDeque<RunRecord> {
@@ -323,5 +387,56 @@ mod tests {
         assert_eq!(reloaded.ignored(), HashSet::from([kept]), "vanished paths pruned on the next add");
         assert!(reloaded.take_undo("folder:/w").is_some());
         assert!(reloaded.take_undo("folder:/w").is_none(), "undo is one-shot");
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> =
+            std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_damaged_file_is_kept_aside_before_anything_overwrites_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[[card]]\nuuid = \"half a ru").unwrap();
+        std::fs::write(dir.path().join("undo.json"), "{\"batches\":").unwrap();
+
+        // Two starts in a row make one copy, not two.
+        AppState::open(path.clone());
+        let (state, problems) = AppState::open(path.clone());
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].starts_with("config.toml could not be read: "), "{}", problems[0]);
+        assert!(state.snapshot().cards.is_empty());
+        let all = ["config.damaged-1.toml", "config.toml", "undo.damaged-1.json", "undo.json"];
+        assert_eq!(names(dir.path()), all);
+
+        state.save_config(Config::default()).unwrap();
+        state.set_undo("folder:/w", vec![]);
+        let copy = std::fs::read_to_string(dir.path().join("config.damaged-1.toml")).unwrap();
+        assert_eq!(copy, "[[card]]\nuuid = \"half a ru");
+        assert_eq!(std::fs::read_to_string(dir.path().join("undo.damaged-1.json")).unwrap(), "{\"batches\":");
+        assert!(AppState::open(path).1.is_empty(), "both files are good again");
+        assert_eq!(names(dir.path()), all, "no temporary file stays");
+    }
+
+    #[test]
+    fn a_file_that_cannot_even_be_copied_is_never_written() {
+        // A folder in the place of the file: reading it and copying it both fail.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::create_dir(&path).unwrap();
+        let (state, problems) = AppState::open(path.clone());
+        assert!(problems[0].ends_with("FileFlow will not write to it."), "{problems:?}");
+        assert!(state.save_config(Config::default()).unwrap_err().ends_with("so it is left as it is"));
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn a_missing_file_is_the_first_start_and_no_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(AppState::open(dir.path().join("config.toml")).1.is_empty());
+        assert!(names(dir.path()).is_empty());
     }
 }

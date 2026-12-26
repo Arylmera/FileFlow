@@ -182,6 +182,7 @@ it's inert for ad-hoc dev builds.
 | **Logs** | `~/Library/Logs/com.guillaumelemer.fileflow/fileflow.log` | `%LOCALAPPDATA%\com.guillaumelemer.fileflow\logs\fileflow.log` |
 
 `runs.jsonl` (run history, behind *Flow ▸ History* and *Stats*) and `undo.json` (the last move per folder rule) sit beside the config.
+If one of these files is damaged, FileFlow says so at the start and keeps a copy of it (`config.damaged-1.toml`) before it writes a new one.
 
 Both are managed from the UI — *Settings ▸ Open config folder* / *Open log file*;
 verbosity via *Settings ▸ Log level*.

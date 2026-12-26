@@ -931,3 +931,18 @@ fn has_dated_files_agrees_with_scan_dates() {
     write_file(&dir.path().join("DCIM/a.arw"), b"x", DAY_A);
     agree(true);
 }
+
+#[test]
+fn an_atomic_write_that_fails_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fileflow_core::util::write_atomic(&path, b"old").unwrap();
+    fileflow_core::util::write_atomic(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+
+    // The target can't be replaced: the error comes back and no temporary file stays.
+    let blocked = dir.path().join("blocked");
+    std::fs::create_dir_all(blocked.join("x")).unwrap();
+    assert!(fileflow_core::util::write_atomic(&blocked, b"new").is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}

@@ -343,7 +343,7 @@ impl Config {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
-        std::fs::write(path, text)?;
+        crate::util::write_atomic(path, text.as_bytes())?;
         Ok(())
     }
 }

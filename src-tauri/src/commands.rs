@@ -64,9 +64,9 @@ fn resolve_card(state: &AppState, uuid: &str) -> Result<(CardRule, PathBuf, Path
 pub fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Result<(), String> {
     validate(&config)?;
     config.app.ensure_reachable();
-    config.save(&state.config_path).map_err(|e| e.to_string())?;
-    crate::apply_window_mode(&app, &config.app);
-    *state.config.lock().unwrap() = config;
+    let settings = config.app.clone();
+    state.save_config(config)?;
+    crate::apply_window_mode(&app, &settings);
     watchers::rebind_folders(&app); // pick up added/removed/re-pointed folder rules without a restart
     Ok(())
 }

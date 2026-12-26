@@ -9,6 +9,7 @@ mod volume;
 pub mod watchers;
 
 use tauri::{Manager, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 pub(crate) fn show_main(app: &tauri::AppHandle<impl tauri::Runtime>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -74,10 +75,10 @@ pub fn run() {
 
             tray::build(app)?;
 
-            // App state: load persisted config (missing file → defaults).
+            // App state: load what is beside the config (missing file → defaults).
             let config_path = app.path().app_config_dir()?.join("config.toml");
-            let mut config = fileflow_core::config::Config::load(&config_path).unwrap_or_default();
-            config.app.ensure_reachable();
+            let (state, problems) = state::AppState::open(config_path);
+            let config = state.snapshot();
 
             // Apply the Dock/menu-bar visibility now that the tray exists.
             apply_window_mode(app.handle(), &config.app);
@@ -90,7 +91,13 @@ pub fn run() {
 
             init_logging(app, &config.app.log_level);
 
-            app.manage(state::AppState::new(config, config_path));
+            app.manage(state);
+            if !problems.is_empty() {
+                // A box, not only a line in the log: without its rules the app does nothing.
+                let text = problems.join("\n\n");
+                report::emit_activity(app.handle(), "settings", &text);
+                app.dialog().message(text).title("FileFlow").kind(MessageDialogKind::Warning).show(|_| {});
+            }
 
             // File-system watchers: card ingest (/Volumes) + per-rule folder watchers.
             watchers::start(app)?;
