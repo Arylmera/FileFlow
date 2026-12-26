@@ -445,7 +445,7 @@ fn after_import_archive_moves_files() {
     write_file(&exp, b"img", DAY_A);
     let archive = dir.path().join("export/_imported");
 
-    after_import(std::slice::from_ref(&exp), AfterImport::Archive, &archive).unwrap();
+    after_import(std::slice::from_ref(&exp), AfterImport::Archive, &archive);
     assert!(!exp.exists(), "source moved out");
     assert!(archive.join("a.jpg").exists(), "file landed in archive");
 }
@@ -885,9 +885,9 @@ fn after_import_delete_and_leave() {
     let dir = tempfile::tempdir().unwrap();
     let f = dir.path().join("a.jpg");
     write_file(&f, b"x", DAY_A);
-    after_import(std::slice::from_ref(&f), AfterImport::Leave, dir.path()).unwrap();
+    after_import(std::slice::from_ref(&f), AfterImport::Leave, dir.path());
     assert!(f.exists());
-    after_import(std::slice::from_ref(&f), AfterImport::Delete, dir.path()).unwrap();
+    after_import(std::slice::from_ref(&f), AfterImport::Delete, dir.path());
     assert!(!f.exists());
 }
 
@@ -1022,4 +1022,17 @@ fn an_album_that_fails_does_not_undo_the_others() {
     });
     assert!(matches!(refused, Err(Error::PhotosNotAuthorized)));
     assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_file_that_cannot_be_cleaned_up_does_not_stop_the_others() {
+    for action in [AfterImport::Delete, AfterImport::Archive] {
+        let dir = tempfile::tempdir().unwrap();
+        let (gone, last) = (dir.path().join("in/gone.jpg"), dir.path().join("in/last.jpg"));
+        write_file(&last, b"x", DAY_A);
+        let kept = after_import(&[gone.clone(), last.clone()], action, &dir.path().join("archive"));
+        assert_eq!(kept.iter().map(|f| &f.src).collect::<Vec<_>>(), [&gone]);
+        assert!(!kept[0].error.is_empty());
+        assert!(!last.exists(), "the next file is still handled");
+    }
 }

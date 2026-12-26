@@ -118,14 +118,17 @@ pub fn import_files(
             notify(app, failed > 0, "FileFlow — Photos", &msg);
             emit_activity(app, "photos", &msg);
             let bytes = rep.imported.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
-            let errors = error_lines(rep.failed.iter().map(|(f, e)| (f.as_path(), e.as_str())));
-            run.finished(app, Counts { ok, skipped, failed, bytes }, errors, msg);
             let archive = ingest::expand(archive_folder);
             let same = |f: &&PathBuf| before.iter().any(|(b, stamp)| b == f && stamp.matches(f));
             let safe: Vec<PathBuf> = rep.imported.iter().filter(same).cloned().collect();
-            if let Err(e) = photos::after_import(&safe, *after_import, &archive) {
-                emit_activity(app, "photos", &format!("after-import error: {e}"));
+            let kept = photos::after_import(&safe, *after_import, &archive);
+            let kept: Vec<_> = kept.iter().map(|f| (f.src.as_path(), format!("imported, but not cleaned up: {}", f.error))).collect();
+            for line in error_lines(kept.iter().map(|(f, e)| (*f, e.as_str()))) {
+                emit_activity(app, "photos", &line);
             }
+            let failures = rep.failed.iter().map(|(f, e)| (f.as_path(), e.as_str()));
+            let errors = error_lines(failures.chain(kept.iter().map(|(f, e)| (*f, e.as_str()))));
+            run.finished(app, Counts { ok, skipped, failed, bytes }, errors, msg);
         }
         Err(Error::PhotosNotAuthorized) => {
             notify(

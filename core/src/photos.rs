@@ -1,6 +1,7 @@
 //! Apple Photos import via `osascript`. (PhotoKit Swift sidecar is a future upgrade, §14.)
 
 use crate::config::AfterImport;
+use crate::ingest::FailedCopy;
 use crate::util::{ext_matches, is_hidden, move_file, NameFilter};
 use crate::{layout, Error, Result};
 use std::collections::BTreeMap;
@@ -286,24 +287,16 @@ pub fn import_to_photos(
 }
 
 /// Apply the post-import policy to source files. Give it only files that Photos confirmed
-/// ([`PhotosReport::imported`]).
-pub fn after_import(files: &[PathBuf], action: AfterImport, archive_dir: &Path) -> Result<()> {
-    match action {
-        AfterImport::Leave => Ok(()),
-        AfterImport::Delete => {
-            for f in files {
-                std::fs::remove_file(f)?;
-            }
-            Ok(())
-        }
-        AfterImport::Archive => {
-            std::fs::create_dir_all(archive_dir)?;
-            for f in files {
-                if let Some(name) = f.file_name() {
-                    move_file(f, &archive_dir.join(name))?;
-                }
-            }
-            Ok(())
-        }
-    }
+/// ([`PhotosReport::imported`]). A file that can't be moved or deleted doesn't stop the
+/// others; the list says which ones stayed, and why.
+pub fn after_import(files: &[PathBuf], action: AfterImport, archive_dir: &Path) -> Vec<FailedCopy> {
+    let handle = |f: &PathBuf| match (action, f.file_name()) {
+        (AfterImport::Delete, _) => std::fs::remove_file(f),
+        (AfterImport::Archive, Some(name)) => move_file(f, &archive_dir.join(name)).map(drop),
+        (AfterImport::Leave | AfterImport::Archive, _) => Ok(()),
+    };
+    files
+        .iter()
+        .filter_map(|f| Some(FailedCopy { src: f.clone(), error: handle(f).err()?.to_string() }))
+        .collect()
 }
