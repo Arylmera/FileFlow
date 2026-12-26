@@ -212,7 +212,7 @@ pub fn copy_verified(src: &Path, dest: &Path, len: u64) -> std::io::Result<()> {
 /// Wait until the bytes are on the disk, not only in memory: the source may be deleted next.
 fn flush(file: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    let synced = std::fs::File::open(file)?.sync_all();
+    let synced = sync(&std::fs::File::open(file)?);
     #[cfg(not(unix))]
     let synced = {
         // Windows flushes only a file that is open for writing, and a copy is read-only when
@@ -234,6 +234,54 @@ fn flush(file: &Path) -> std::io::Result<()> {
     match synced {
         Err(e) if cannot_flush(&e) => Ok(()), // the copy did verify, as before
         done => done,
+    }
+}
+
+#[cfg(unix)]
+fn sync(file: &std::fs::File) -> std::io::Result<()> {
+    let synced = file.sync_all();
+    // On macOS that asks the disk itself. A share that refuses may still know the plain request.
+    #[cfg(target_os = "macos")]
+    if synced.as_ref().is_err_and(cannot_flush) {
+        use std::os::fd::AsRawFd;
+        // SAFETY: the descriptor belongs to `file`, which is open during the call.
+        return if unsafe { libc::fsync(file.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+    }
+    synced
+}
+
+/// Rename a finished copy to `dest`, and wait until that is on the disk too: else a power cut
+/// could leave the copy under its hidden name after the source is deleted.
+#[cfg(unix)]
+fn give_name(part: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::rename(part, dest)?;
+    // The name is an entry of the folder. One that can be written but not read can't be asked.
+    let Ok(folder) = std::fs::File::open(dest.parent().unwrap_or_else(|| Path::new("."))) else { return Ok(()) };
+    match sync(&folder) {
+        Err(e) if cannot_flush(&e) => Ok(()),
+        done => done,
+    }
+}
+
+#[cfg(windows)]
+fn give_name(part: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    // The full `\\?\` form of the folder: the call takes no long path in another form.
+    let folder = dest.parent().unwrap_or_else(|| Path::new("."));
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let wide = |p: &Path| -> Vec<u16> {
+        folder.join(p.file_name().unwrap_or_default()).as_os_str().encode_wide().chain(Some(0)).collect()
+    };
+    let (from, to) = (wide(part), wide(dest));
+    // SAFETY: both are NUL-terminated and live during the call. Without MOVEFILE_REPLACE_EXISTING
+    // it never replaces a file.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        return Ok(());
+    }
+    match std::io::Error::last_os_error() {
+        e if cannot_flush(&e) => std::fs::rename(part, dest),
+        e => Err(e),
     }
 }
 
@@ -268,7 +316,7 @@ fn copy_verified_with(
         flush(&part)?;
         // A rename replaces what holds the name, and the copy may have taken minutes.
         match std::fs::symlink_metadata(dest) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&part, dest),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => give_name(&part, dest),
             Err(e) => Err(e),
             Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "another file took this name")),
         }
@@ -393,6 +441,25 @@ mod tests {
 
     fn names(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_copy_gets_its_name_in_a_deep_folder_and_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Longer than the 260 characters that old Windows calls take.
+        let deep = std::fs::canonicalize(dir.path()).unwrap().join("d".repeat(120)).join("e".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        let (part, dest) = (deep.join(".fileflow-part-1"), deep.join("a.arw"));
+        std::fs::write(&part, b"photo").unwrap();
+        give_name(&part, &dest).unwrap();
+        assert_eq!((names(&deep), std::fs::read(&dest).unwrap()), (vec!["a.arw".to_string()], b"photo".to_vec()));
+
+        #[cfg(windows)]
+        {
+            std::fs::write(&part, b"other").unwrap();
+            assert_eq!(give_name(&part, &dest).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&dest).unwrap(), b"photo");
+        }
     }
 
     #[test]

@@ -49,7 +49,7 @@ The goal is a tool you trust to run unattended and rarely need to open.
 
 Your files are irreplaceable, so the destructive path — wiping a drive after ingest — is deliberately paranoid:
 
-- **Verified copies** — every copy is compared byte for byte against a second read of the source before it counts, so a corrupted write or a flaky card read is caught. The copy gets its real name last: after a power cut, an unfinished one is a `.fileflow-part-…` file, which you can delete.
+- **Verified copies** — every copy is compared byte for byte against a second read of the source before it counts, so a corrupted write or a flaky card read is caught. The copy gets its real name last: after a power cut, one that was cut off is a `.fileflow-part-…` file. Delete it only when you still have the original or a finished copy.
 - **All-or-nothing deletion** — the drive is wiped *only* after *every* file in the set has copied and verified — at the destination *and* the backup destination, if one is set. Any single failure — including the destination going unreachable mid-run — aborts deletion entirely, so a partial or interrupted copy can never lose data.
 - **Space checked first** — an import that won't fit at its destination doesn't start.
 - **Never overwrites** — a different file with the same name gets a `-1`, `-2`… suffix; byte-identical files already at the destination are skipped, so running it again is safe.
