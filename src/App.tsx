@@ -35,7 +35,8 @@ export default function App() {
   const [config, setConfig] = useState<Config>(api.emptyConfig);
   const [dirty, setDirty] = useState(false);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
-  const [naming, setNaming] = useState<NamingReq | null>(null);
+  // Imports waiting for their names, shown one at a time.
+  const [namings, setNamings] = useState<(NamingReq & { id: number })[]>([]);
   // Drives waiting on an "Ask first" erase/eject answer, shown one at a time.
   const [pendingDrives, setPendingDrives] = useState<(DrivePending & { id: number })[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -55,10 +56,10 @@ export default function App() {
       ),
       listen<ActivityEntry>("activity", (e) => setActivity((a) => [e.payload, ...a].slice(0, 200))),
       listen<CardReady>("card-ready", (e) =>
-        setNaming({ kind: "card", uuid: e.payload.uuid, label: e.payload.label, dates: e.payload.dates }),
+        askNames({ kind: "card", uuid: e.payload.uuid, label: e.payload.label, dates: e.payload.dates }),
       ),
       listen<PhotosReady>("photos-ready", (e) =>
-        setNaming({ kind: "photos", index: e.payload.index, label: "Import to Photos", dates: e.payload.dates }),
+        askNames({ kind: "photos", index: e.payload.index, label: "Import to Photos", dates: e.payload.dates }),
       ),
       listen<DrivePending>("drive-pending", (e) =>
         // A repeated question is a new object, and so a new form: the old one is answered.
@@ -69,6 +70,18 @@ export default function App() {
       unlisten.forEach((u) => u.then((f) => f()));
     };
   }, []);
+
+  // A request waits for its turn. One more for the same source updates the dates of the first,
+  // and its form keeps the names that are typed already.
+  function askNames(req: NamingReq) {
+    const source = (r: NamingReq) => (r.kind === "card" ? r.uuid.toLowerCase() : r.index);
+    setNamings((all) => {
+      const same = all.find((r) => source(r) === source(req));
+      if (!same) return [...all, { ...req, id: nextForm() }];
+      return all.map((r) => (r === same ? { ...req, id: same.id } : r));
+    });
+  }
+  const naming = namings[0];
 
   async function save() {
     try {
@@ -81,16 +94,15 @@ export default function App() {
   }
 
   // "Import now" and "Run now" for a drive. Reading the dates for the names takes a while on
-  // a full card and the window stays live, so one request runs at a time, and its answer never
-  // replaces a form that opened in the meantime and may hold typed names.
-  async function importDrive(uuid: string, label: string, askNames: boolean) {
-    if (!askNames) return api.runIngestNow(uuid, {});
+  // a full card and the window stays live, so one request runs at a time.
+  async function importDrive(uuid: string, label: string, withNames: boolean) {
+    if (!withNames) return api.runIngestNow(uuid, {});
     if (preparingRef.current) return;
     preparingRef.current = true;
     setPreparing(label);
     try {
       const dates = await api.prepareIngest(uuid);
-      setNaming((open) => open ?? { kind: "card", uuid, label, dates });
+      askNames({ kind: "card", uuid, label, dates });
     } finally {
       preparingRef.current = false;
       setPreparing(null);
@@ -166,7 +178,7 @@ export default function App() {
 
       {naming && (
         <NamingForm
-          key={naming.kind === "card" ? naming.uuid : naming.index}
+          key={naming.id}
           req={naming}
           mode={
             naming.kind === "card"
@@ -174,7 +186,7 @@ export default function App() {
                   ?.name_mode ?? "per_date"
               : config.folder[naming.index]?.name_mode ?? "per_date"
           }
-          onClose={() => setNaming(null)}
+          onClose={() => setNamings((all) => all.filter((r) => r.id !== naming.id))}
         />
       )}
 

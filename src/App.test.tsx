@@ -40,6 +40,17 @@ test("a drive asks for the names, and a late answer never replaces the open form
   dates.resolve([{ date: "2026-06-21", year: "2026", file_count: 1 }]);
   await waitFor(() => expect(screen.queryByText(/reading the photo dates/)).toBeNull());
   expect(screen.getByDisplayValue("Lake")).toBeTruthy();
+
+  // The same source again: new dates, and the typed name stays. Then the drive has its turn.
+  const more = [{ date: "2026-06-20", year: "2026", file_count: 3 }, { date: "2026-06-22", year: "2026", file_count: 2 }];
+  await send("photos-ready", { index: 0, dates: more });
+  expect(screen.getByDisplayValue("Lake")).toBeTruthy();
+  open("Import 5 files");
+  await waitFor(() => expect(callsOf("run_photos_import_now")).toEqual([{ index: 0, names: { "2026-06-20": "Lake" } }]));
+  await screen.findByRole("button", { name: "Import 1 files" });
+  expect(screen.getByPlaceholderText<HTMLInputElement>("e.g. Holiday").value).toBe("");
+  open("Cancel");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 test("a finished drive asks before it erases, and Escape keeps the files", async () => {
