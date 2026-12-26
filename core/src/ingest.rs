@@ -5,7 +5,7 @@
 //! all-or-nothing guarantee holds even if a caller forgets to.
 
 use crate::config::{CardRule, EjectPolicy, RawJpeg};
-use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp, OWN_FILE};
+use crate::util::{available_space, copy_verified, disk_of, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp, OWN_FILE};
 use crate::layout;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -346,9 +346,17 @@ fn plan_sources(
 }
 
 /// Refuse a plan whose new bytes don't fit at their destination. Files already present
-/// with the same size count as zero (they'll be skipped). Destinations whose free space
-/// can't be measured are not checked.
+/// with the same size count as zero (they'll be skipped). Destinations on one disk share its
+/// space. Destinations whose free space can't be measured are not checked.
 pub fn check_space(plan: &[PlannedCopy]) -> Result<()> {
+    check_space_with(plan, disk_of, available_space)
+}
+
+fn check_space_with(
+    plan: &[PlannedCopy],
+    disk_of: impl Fn(&Path) -> Option<String>,
+    available_space: impl Fn(&Path) -> Option<u64>,
+) -> Result<()> {
     let mut need: BTreeMap<&Path, u64> = BTreeMap::new();
     for pc in plan {
         let len = std::fs::metadata(&pc.src).map(|m| m.len()).unwrap_or(0);
@@ -357,7 +365,12 @@ pub fn check_space(plan: &[PlannedCopy]) -> Result<()> {
             *need.entry(&pc.root).or_default() += len;
         }
     }
+    let mut disks: BTreeMap<String, (&Path, u64)> = BTreeMap::new();
     for (root, needed) in need {
+        let disk = disk_of(root).unwrap_or_else(|| root.to_string_lossy().into_owned());
+        disks.entry(disk).or_insert((root, 0)).1 += needed;
+    }
+    for (root, needed) in disks.into_values() {
         if let Some(available) = available_space(root) {
             if needed > available {
                 return Err(Error::NoSpace { dest: root.to_path_buf(), needed, available });
@@ -578,6 +591,37 @@ mod tests {
             check_dest(&inner, card.path()),
             Err(Error::DestInsideCard(_))
         ));
+    }
+
+    #[test]
+    fn destinations_on_one_disk_share_its_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.arw");
+        std::fs::write(&src, [0; 60]).unwrap();
+        let to = |root: &str| PlannedCopy {
+            src: src.clone(),
+            root: root.into(),
+            folder: String::new(),
+            dest_dir: root.into(),
+            dest_path: Path::new(root).join("a.arw"),
+        };
+        let plan = [to("/one/photos"), to("/one/backup")];
+        let one_disk = |_: &Path| Some("one".to_string());
+        let own_disk = |p: &Path| Some(p.display().to_string());
+        assert!(matches!(
+            check_space_with(&plan, one_disk, |_| Some(100)),
+            Err(Error::NoSpace { needed: 120, available: 100, .. })
+        ));
+        assert!(check_space_with(&plan, one_disk, |_| Some(120)).is_ok());
+        assert!(check_space_with(&plan, own_disk, |_| Some(100)).is_ok());
+        assert!(check_space_with(&plan, |_| None, |_| Some(100)).is_ok(), "unknown disks count apart");
+
+        // The real answer: two folders of one disk have the same one.
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(disk_of(dir.path()).is_some());
+        assert_eq!(disk_of(dir.path()), disk_of(&sub));
+        assert_eq!(disk_of(&dir.path().join("missing")), None);
     }
 
     #[test]

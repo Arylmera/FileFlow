@@ -281,6 +281,28 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Which disk holds `path`: paths with the same answer share their free space. `None` when it
+/// can't be told.
+#[cfg(unix)]
+pub fn disk_of(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| m.dev().to_string())
+}
+
+#[cfg(windows)]
+pub fn disk_of(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    let real = std::fs::canonicalize(path).ok()?; // through links and junctions
+    let wide: Vec<u16> = real.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; wide.len() + 1];
+    // SAFETY: `wide` is NUL-terminated and `root` has the length that is passed.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32)
+    };
+    let len = root.iter().position(|c| *c == 0)?;
+    (ok != 0).then(|| String::from_utf16_lossy(&root[..len]).to_lowercase())
+}
+
 /// Bytes free for the current user on the filesystem holding `path`, or `None` when
 /// it can't be measured (callers then skip the space check rather than block a run).
 #[cfg(unix)]
