@@ -7,14 +7,14 @@
 
 use fileflow_lib::flows::drive::{act_on_drive, finish_drive, run_card_ingest, run_key};
 use fileflow_lib::flows::folder::undo_last;
-use fileflow_lib::flows::photos::import_files;
+use fileflow_lib::flows::photos::{files_to_import, import_files};
 use fileflow_lib::flows::{run_now, start_folder_rule};
 use fileflow_lib::running::{folder_lock, Running};
 use fileflow_lib::schedule::auto_allowed;
 use fileflow_lib::state::{AppState, RunRecord};
 use fileflow_lib::watchers::{self, WatcherHandles};
 use chrono::{Local, TimeZone};
-use fileflow_core::config::{CardRule, Config, FolderRule};
+use fileflow_core::config::{CardRule, Config, Destination, FolderRule};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -447,6 +447,85 @@ fn only_files_that_photos_confirmed_leave_the_watch_folder() {
         assert_eq!((run.status.as_str(), run.ok, run.skipped, run.failed), ("partial", 1, 1, 1));
         assert_eq!((run.bytes, run.errors.clone()), (5, vec!["c.jpg: -43 gone".to_string()]));
     }
+}
+
+/// A saved Photos rule after a run in which Photos took a.jpg, left out b.jpg, refused c.jpg
+/// and said nothing about d.jpg.
+fn after_a_photos_run(extra: Value) -> Bench {
+    let b = Bench::new(|root| {
+        let mut rule = json!({ "label": "Exports", "watch": root.join("in"), "kind": "photos" });
+        rule.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "folder": [rule] })
+    });
+    for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+        put(&b.path("in").join(name), b"photo");
+    }
+    let rule = &b.state().snapshot().folders[0];
+    let files = files_to_import(b.app.handle(), rule);
+    assert_eq!(files.len(), 4);
+    import_files(b.app.handle(), rule, &files, &BTreeMap::new(), |_| Ok("1 ok\n2 none\n3 error -43 gone\n".into()));
+    b
+}
+
+/// The names of the files that the next run offers to Photos.
+fn offered(app: &App<MockRuntime>) -> Vec<String> {
+    let files = files_to_import(app.handle(), &app.state::<AppState>().snapshot().folders[0]);
+    files.iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect()
+}
+
+#[test]
+fn photos_gets_a_duplicate_or_a_file_left_in_place_only_once() {
+    let b = after_a_photos_run(json!({ "after_import": "leave" }));
+    assert_eq!(offered(&b.app), ["c.jpg", "d.jpg"], "a failed file and one without an answer come back");
+    assert!(b.path("in/a.jpg").is_file() && b.path("in/b.jpg").is_file());
+
+    // A file that changed is a new one.
+    put(&b.path("in/a.jpg"), b"a newer export");
+    assert_eq!(offered(&b.app), ["a.jpg", "c.jpg", "d.jpg"]);
+
+    // Only a save that changes what the rule does with its files offers them again.
+    let mut cfg = b.state().snapshot();
+    cfg.folders[0].label = "Other name".into();
+    b.state().save_config(cfg.clone()).unwrap();
+    assert_eq!(offered(&b.app), ["a.jpg", "c.jpg", "d.jpg"]);
+    let before = cfg.folders[0].target.clone();
+    let Destination::Photos { photos_album, .. } = &mut cfg.folders[0].target else { unreachable!() };
+    *photos_album = "Other".into();
+    b.state().save_config(cfg.clone()).unwrap();
+    assert_eq!(offered(&b.app).len(), 4);
+    cfg.folders[0].target = before;
+    b.state().save_config(cfg).unwrap();
+    assert_eq!(offered(&b.app).len(), 4, "also when the rule is as it was");
+}
+
+#[test]
+fn what_photos_left_out_is_remembered_only_as_a_duplicate() {
+    // Photos was not asked to look for duplicates, so "none" is no decision about the file.
+    let b = after_a_photos_run(json!({ "after_import": "leave", "skip_duplicates": false }));
+    assert_eq!(offered(&b.app), ["b.jpg", "c.jpg", "d.jpg"]);
+
+    // With another action, an imported file that is still there is not one that was left.
+    let b = after_a_photos_run(json!({ "after_import": "archive", "archive_folder": concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/no") }));
+    assert_eq!(offered(&b.app), ["a.jpg", "c.jpg", "d.jpg"]);
+}
+
+#[test]
+fn a_restart_remembers_what_photos_got() {
+    let b = after_a_photos_run(json!({ "after_import": "leave" }));
+    b.state().save_config(b.state().snapshot()).unwrap();
+    let restart = || {
+        let (app, (state, problems)) = (mock_app(), AppState::open(b.path("config.toml")));
+        app.manage(state);
+        (app, problems)
+    };
+    let (app, problems) = restart();
+    assert_eq!((offered(&app), problems.len()), (vec!["c.jpg".to_string(), "d.jpg".to_string()], 0));
+
+    // A damaged memory costs no file: they are all offered again, and a copy is kept.
+    std::fs::write(b.path("photos.json"), b"{ damaged").unwrap();
+    let (app, problems) = restart();
+    assert_eq!((offered(&app).len(), problems.len()), (4, 1));
+    assert_eq!(std::fs::read(b.path("photos.damaged-1.json")).unwrap(), b"{ damaged");
 }
 
 #[test]

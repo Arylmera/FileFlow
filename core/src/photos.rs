@@ -93,6 +93,9 @@ pub struct PhotosReport {
     pub imported: Vec<PathBuf>,
     /// Photos returned nothing for the file: a duplicate that it left out, or no answer.
     pub unconfirmed: Vec<PathBuf>,
+    /// The ones of `unconfirmed` for which Photos did answer. When it looks for duplicates,
+    /// these are the duplicates.
+    pub left_out: Vec<PathBuf>,
     pub failed: Vec<(PathBuf, String)>,
     pub album: String,
 }
@@ -177,7 +180,12 @@ fn read_answers(files: &[PathBuf], answers: &str, report: &mut PhotosReport) {
             Some(e) if !NO_RESULT.iter().any(|code| e.starts_with(code)) => {
                 report.failed.push((file.clone(), e.to_string()));
             }
-            _ => report.unconfirmed.push(file.clone()),
+            no_result => {
+                report.unconfirmed.push(file.clone());
+                if no_result.is_some() || answer == "none" {
+                    report.left_out.push(file.clone());
+                }
+            }
         }
     }
 }

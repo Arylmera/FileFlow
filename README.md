@@ -53,7 +53,7 @@ Your files are irreplaceable, so the destructive path — wiping a drive after i
 - **All-or-nothing deletion** — the drive is wiped *only* after *every* file in the set has copied and verified — at the destination *and* the backup destination, if one is set. Any single failure — including the destination going unreachable mid-run — aborts deletion entirely, so a partial or interrupted copy can never lose data.
 - **Space checked first** — an import that won't fit at its destination doesn't start.
 - **Never overwrites** — a different file with the same name gets a `-1`, `-2`… suffix; byte-identical files already at the destination are skipped, so running it again is safe.
-- **Photos has the last word** — after an import into Apple Photos, only a file that Photos confirms is archived or deleted; a duplicate or a doubtful one stays in the watched folder.
+- **Photos has the last word** — after an import into Apple Photos, only a file that Photos confirms is archived or deleted; a duplicate or a doubtful one stays in the watched folder. A duplicate, or a file that the rule leaves in place, is offered to Photos once; it is offered again when the file changes or when you change what the rule does with its files.
 - **Safe moves** — folder moves to another disk or a network share are copied, verified, and only then removed from the source; the last move of each folder rule can be undone.
 
 ## Install
@@ -182,9 +182,9 @@ it's inert for ad-hoc dev builds.
 | **Config** | `~/Library/Application Support/com.guillaumelemer.fileflow/config.toml` | `%APPDATA%\com.guillaumelemer.fileflow\config.toml` |
 | **Logs** | `~/Library/Logs/com.guillaumelemer.fileflow/fileflow.log` | `%LOCALAPPDATA%\com.guillaumelemer.fileflow\logs\fileflow.log` |
 
-`runs.jsonl` (run history, behind *Flow ▸ History* and *Stats*) and `undo.json` (the last move per folder rule) sit beside the config.
+`runs.jsonl` (run history, behind *Flow ▸ History* and *Stats*) and `undo.json` (the last move per folder rule) sit beside the config, with `photos.json` (the files that a Photos rule dealt with and left in place).
 Each folder rule has an `id` that joins it to its history; an older file gets its ids at the first start, after FileFlow copied it to `config.before-ids-1.toml`.
-If the config or `undo.json` is damaged, FileFlow says so at the start and keeps a copy of it (`config.damaged-1.toml`) before it writes a new one.
+If the config, `undo.json` or `photos.json` is damaged, FileFlow says so at the start and keeps a copy of it (`config.damaged-1.toml`) before it writes a new one.
 
 Both are managed from the UI — *Settings ▸ Open config folder* / *Open log file*;
 verbosity via *Settings ▸ Log level*.

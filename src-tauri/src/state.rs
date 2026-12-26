@@ -2,11 +2,11 @@
 //! durable run history that powers the Flow map.
 
 use crate::rule_ids;
-use fileflow_core::config::{CardRule, Config};
+use fileflow_core::config::{CardRule, Config, Destination, FolderRule};
 use fileflow_core::folder::Moved;
-use fileflow_core::ingest::IngestReport;
+use fileflow_core::ingest::{expand, IngestReport};
 use fileflow_core::util::{keep_aside, write_atomic, Stamp};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -84,6 +84,18 @@ fn ignored_files<'de, D: Deserializer<'de>>(from: D) -> Result<HashMap<PathBuf, 
     })
 }
 
+/// The files of one Photos rule that are dealt with but still in the watch folder: duplicates,
+/// and files that the rule leaves in place. A run doesn't offer them again; nothing else may
+/// follow from this list. Persisted by rule id beside the config as `photos.json`.
+#[derive(Serialize, Deserialize)]
+pub struct HandledFiles {
+    /// What the rule said then. With another target the list no longer counts.
+    target: Destination,
+    files: HashMap<PathBuf, Stamp>,
+}
+
+type PhotosMemory = HashMap<String, HandledFiles>;
+
 /// A drive that imported cleanly and is waiting for the user to answer an "Ask first"
 /// erase/eject policy. Held in memory only: if the app quits first, the drive is simply
 /// left intact — the safe outcome.
@@ -109,6 +121,8 @@ pub struct AppState {
     pub deferred: AtomicBool,
     pub undo: Mutex<UndoStore>,
     pub undo_path: PathBuf,
+    photos: Mutex<PhotosMemory>,
+    photos_path: PathBuf,
     /// Files that could not be read at the start and have no copy yet: they must not be written.
     unread: Mutex<HashSet<PathBuf>>,
     /// Why the files of an older version could not be converted at the start.
@@ -147,7 +161,8 @@ impl AppState {
         let load = |p: &Path| Config::load(p).map_err(|e| e.to_string());
         let mut config = read_or_default(&config_path, load, &mut problems, &mut unread);
         let (runs_path, undo_path) = (config_path.with_file_name("runs.jsonl"), config_path.with_file_name("undo.json"));
-        let mut undo = read_or_default(&undo_path, load_undo, &mut problems, &mut unread);
+        let mut undo = read_or_default(&undo_path, load_json, &mut problems, &mut unread);
+        let photos = read_or_default(&config_path.with_file_name("photos.json"), load_json, &mut problems, &mut unread);
         let mut unconverted = None;
         if let Err(e) = rule_ids::convert(&mut config, &config_path, &runs_path, &mut undo, &undo_path) {
             problems.push(e.clone());
@@ -156,6 +171,7 @@ impl AppState {
         config.app.ensure_reachable();
         let mut state = AppState::new(config, config_path);
         state.undo = Mutex::new(undo);
+        state.photos = Mutex::new(photos);
         state.unread = Mutex::new(unread);
         state.unconverted = unconverted;
         (state, problems)
@@ -183,6 +199,7 @@ impl AppState {
         config.fill_ids();
         self.may_write(&self.config_path)?;
         config.save(&self.config_path).map_err(|e| e.to_string())?;
+        self.forget_photos(&config);
         *self.config.lock().unwrap() = config;
         Ok(())
     }
@@ -193,7 +210,9 @@ impl AppState {
         let runs_path = config_path.with_file_name("runs.jsonl");
         let runs = load_runs(&runs_path);
         let undo_path = runs_path.with_file_name("undo.json");
-        let undo = load_undo(&undo_path).unwrap_or_default();
+        let undo = load_json(&undo_path).unwrap_or_default();
+        let photos_path = runs_path.with_file_name("photos.json");
+        let photos = load_json(&photos_path).unwrap_or_default();
         AppState {
             config: Mutex::new(config),
             pending: Mutex::new(HashMap::new()),
@@ -205,6 +224,8 @@ impl AppState {
             deferred: AtomicBool::new(false),
             undo: Mutex::new(undo),
             undo_path,
+            photos: Mutex::new(photos),
+            photos_path,
             unread: Mutex::default(),
             unconverted: None,
             running: Mutex::default(),
@@ -213,12 +234,49 @@ impl AppState {
     }
 
     fn save_undo(&self, store: &UndoStore) {
-        let written = serde_json::to_vec(store)
+        self.save_json(&self.undo_path, store);
+    }
+
+    fn save_json(&self, path: &Path, value: &impl Serialize) {
+        let written = serde_json::to_vec(value)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| self.may_write(&self.undo_path).map(|()| bytes))
-            .and_then(|bytes| write_atomic(&self.undo_path, &bytes).map_err(|e| e.to_string()));
+            .and_then(|bytes| self.may_write(path).map(|()| bytes))
+            .and_then(|bytes| write_atomic(path, &bytes).map_err(|e| e.to_string()));
         if let Err(e) = written {
-            tracing::warn!("could not save undo state: {e}");
+            tracing::warn!("could not save {}: {e}", path.display());
+        }
+    }
+
+    /// The files that `rule`, as it is now, has already dealt with and left in place.
+    pub fn handled_by_photos(&self, rule: &FolderRule) -> HashMap<PathBuf, Stamp> {
+        let photos = self.photos.lock().unwrap();
+        photos.get(&rule.id).filter(|h| h.target == rule.target).map(|h| h.files.clone()).unwrap_or_default()
+    }
+
+    /// Add to what [`Self::handled_by_photos`] returns. Files that are gone are dropped, but not
+    /// when the whole watch folder is: a share that is away comes back.
+    pub fn remember_photos(&self, rule: &FolderRule, files: Vec<(PathBuf, Stamp)>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut known = self.handled_by_photos(rule);
+        known.extend(files);
+        let gone: Vec<PathBuf> = known.keys().filter(|f| matches!(f.try_exists(), Ok(false))).cloned().collect();
+        if expand(&rule.watch).is_dir() {
+            known.retain(|f, _| !gone.contains(f));
+        }
+        let mut photos = self.photos.lock().unwrap();
+        photos.insert(rule.id.clone(), HandledFiles { target: rule.target.clone(), files: known });
+        self.save_json(&self.photos_path, &*photos);
+    }
+
+    /// A rule that is gone, or does something else with its files now, starts afresh.
+    fn forget_photos(&self, config: &Config) {
+        let mut photos = self.photos.lock().unwrap();
+        let before = photos.len();
+        photos.retain(|id, h| config.folders.iter().any(|r| r.id == *id && r.target == h.target));
+        if photos.len() != before {
+            self.save_json(&self.photos_path, &*photos);
         }
     }
 
@@ -340,11 +398,11 @@ impl AppState {
     }
 }
 
-/// Read `undo.json`; a missing file is an empty store.
-fn load_undo(path: &Path) -> Result<UndoStore, String> {
+/// Read `undo.json` or `photos.json`; a missing file is an empty store.
+fn load_json<T: Default + DeserializeOwned>(path: &Path) -> Result<T, String> {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(UndoStore::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
         Err(e) => Err(e.to_string()),
     }
 }

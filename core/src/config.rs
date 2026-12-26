@@ -55,7 +55,7 @@ impl FolderRule {
 
 /// Where a folder rule's new files go. The `kind` tag (`folder` | `photos`) selects
 /// the variant, and only that variant's fields are (de)serialized.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Destination {
     /// Move files into `dest/{layout}/…`.

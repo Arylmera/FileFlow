@@ -32,12 +32,25 @@ fn photos_files(rule: &FolderRule) -> Vec<PathBuf> {
     )
 }
 
+/// The files that a run of `rule` offers to Photos: not those that an earlier run dealt with
+/// and left where they are.
+pub fn files_to_import(app: &AppHandle<impl Runtime>, rule: &FolderRule) -> Vec<PathBuf> {
+    let mut files = photos_files(rule);
+    let handled = app.state::<AppState>().handled_by_photos(rule);
+    let found = files.len();
+    files.retain(|f| !handled.get(f).is_some_and(|stamp| stamp.matches(f)));
+    if files.is_empty() && found > 0 {
+        emit_activity(app, "photos", &format!("nothing new: {found} file(s) were already offered to Photos"));
+    }
+    files
+}
+
 /// Photos-flow entry point: prompt for names if configured, otherwise import now.
 pub fn run_photos_flow(app: &AppHandle<impl Runtime>, index: usize, rule: &FolderRule) {
     let Destination::Photos { album_mode, prompt_name, .. } = &rule.target else {
         return;
     };
-    let files = photos_files(rule);
+    let files = files_to_import(app, rule);
     if files.is_empty() {
         return;
     }
@@ -66,7 +79,7 @@ pub fn start_named_import<R: Runtime>(
     let app = app.clone();
     std::thread::spawn(move || {
         let _running = running;
-        let files = photos_files(&rule);
+        let files = files_to_import(&app, &rule);
         if !files.is_empty() {
             import_files(&app, &rule, &files, &names, photos::run_osascript);
         }
@@ -115,6 +128,11 @@ pub fn import_files(
             if failed > 0 {
                 msg += &format!(", {failed} failed");
             }
+            // Not to be offered again: the duplicates, and the files that the rule leaves in place.
+            let left_out = rep.left_out.iter().filter(|_| *skip_duplicates);
+            let left = rep.imported.iter().filter(|_| *after_import == AfterImport::Leave);
+            let stamp_of = |f: &PathBuf| before.iter().find(|(b, _)| *b == f).map(|(_, stamp)| (f.clone(), *stamp));
+            app.state::<AppState>().remember_photos(rule, left_out.chain(left).filter_map(stamp_of).collect());
             let bytes = rep.imported.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
             let archive = ingest::expand(archive_folder);
             let same = |f: &PathBuf| before.iter().any(|(b, stamp)| *b == f && stamp.matches(f));
