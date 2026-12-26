@@ -181,3 +181,23 @@ test("a new drive rule takes every file type, and an old rule keeps its own", as
   const saved = await savedAfter(() => open("+ Add drive"));
   expect(saved.card.map((c) => c.extensions)).toEqual([["arw"], []]);
 });
+
+test("a field is named by its label alone, with the help as its description", async () => {
+  await start();
+  open("External Drive");
+  const field = screen.getByLabelText("Destination");
+  await waitFor(() => {
+    const described = field.getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)?.textContent ?? "");
+    expect(described[0].trim()).toBe("reachable");
+    expect(described[1]).toMatch(/^Where photos are copied/);
+  });
+  fireEvent.change(field, { target: { value: "" } });
+  expect(screen.getByLabelText("Destination")).toBe(field);
+  // Every field on every page has a name.
+  for (const page of ["External Drive", "Folders", "Settings"]) {
+    open(page);
+    for (const control of document.querySelectorAll<HTMLInputElement>(".field input, .field select, .field textarea")) {
+      expect(control.labels?.length, control.outerHTML).toBe(1);
+    }
+  }
+});

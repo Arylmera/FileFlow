@@ -1,29 +1,46 @@
 // Shared form primitives used by every rule editor and the settings page.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import * as api from "../api";
 import { csvToList, linesToList, listToCsv, listToLines, pickFolder } from "../lib/util";
 
-/** Labelled field with an example placeholder and a one-line "how to fill it" hint. */
+/**
+ * Labelled field with an example placeholder and a one-line "how to fill it" hint. A screen
+ * reader gets the label as the name, and the hint and the badge as the description.
+ */
 export function Field({
   label,
   help,
+  error = false,
   badge,
   children,
 }: {
   label: string;
   help?: string;
+  error?: boolean; // the help text is an error message
   badge?: ReactNode;
   children: ReactNode;
 }) {
+  const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  // The control is somewhere in `children` (often beside a button), so it is joined here.
+  useLayoutEffect(() => {
+    const control = box.current!.querySelector("input, select, textarea");
+    control?.setAttribute("id", id);
+    control?.setAttribute("aria-describedby", `${id}-badge ${id}-help`);
+  });
   return (
-    <label className="field">
+    <div className="field" ref={box}>
       <span className="lbl">
-        {label}
-        {badge != null && <> {badge}</>}
+        <label htmlFor={id}>{label}</label>
+        {badge != null && <span id={`${id}-badge`}> {badge}</span>}
       </span>
       {children}
-      {help != null && <span className="help">{help}</span>}
-    </label>
+      {help != null && (
+        <span id={`${id}-help`} className={error ? "help err" : "help"}>
+          {help}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -119,11 +136,11 @@ export function RegexField({
   return (
     <Field
       label={label}
-      help={err ? undefined : help ? `${help} ${dialect}` : dialect}
+      help={err ?? (help ? `${help} ${dialect}` : dialect)}
+      error={err !== null}
       badge={err ? <span className="badge warn">invalid</span> : undefined}
     >
       <input placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} />
-      {err && <span className="help err">{err}</span>}
     </Field>
   );
 }
