@@ -884,6 +884,18 @@ details.card-edit[open] > .card-head::before {
   font-size: 11px;
 }
 
+/* The map scales with its width: larger type keeps the labels readable in a narrow window. */
+@media (max-width: 700px) {
+  .fg-node .t1 {
+    font-size: 15px;
+  }
+
+  .fg-node .t2,
+  .fg-action {
+    font-size: 14px;
+  }
+}
+
 /* the d-* palette exists for HTML dots (background); SVG needs fill */
 .fg-status.d-ok {
   fill: var(--ok);

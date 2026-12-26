@@ -4,7 +4,7 @@
 import type { Lane } from "../views/FlowView";
 
 const W = 760;
-const NODE_W = 240;
+const NODE_W = 280; // a 30-character label fits at the 15px of narrow windows (App.css)
 const NODE_H = 48;
 const ROW_H = 68;
 const PAD = 8;
