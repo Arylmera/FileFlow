@@ -209,6 +209,31 @@ pub fn copy_verified(src: &Path, dest: &Path, len: u64) -> std::io::Result<()> {
     copy_verified_with(src, dest, len, |from, to| std::fs::copy(from, to))
 }
 
+/// Wait until the bytes are on the disk, not only in memory: the source may be deleted next.
+fn flush(file: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let synced = std::fs::File::open(file)?.sync_all();
+    #[cfg(not(unix))]
+    let synced = {
+        // Windows flushes only a file that is open for writing, and a copy is read-only when
+        // its source is (a locked photo).
+        let rights = std::fs::metadata(file)?.permissions();
+        let mut writable = rights.clone();
+        #[allow(clippy::permissions_set_readonly_false)] // that lint is about Unix
+        writable.set_readonly(false);
+        std::fs::set_permissions(file, writable)?;
+        let synced = std::fs::File::options().write(true).open(file).and_then(|f| f.sync_all());
+        std::fs::set_permissions(file, rights)?;
+        synced
+    };
+    match synced {
+        // Some shares can't do it (macOS: ENOTSUP, EINVAL or ENOTTY). The copy did verify.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
+        Err(e) if cfg!(unix) && e.raw_os_error() == Some(25) => Ok(()),
+        done => done,
+    }
+}
+
 fn copy_verified_with(
     src: &Path,
     dest: &Path,
@@ -226,6 +251,7 @@ fn copy_verified_with(
             let mt = filetime::FileTime::from_last_modification_time(&meta);
             let _ = filetime::set_file_mtime(&part, mt);
         }
+        flush(&part)?;
         // A rename replaces what holds the name, and the copy may have taken minutes.
         match std::fs::symlink_metadata(dest) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(&part, dest),
@@ -388,5 +414,17 @@ mod tests {
         std::fs::remove_file(&dest).unwrap();
         copy_verified(&src, &dest, 10).unwrap();
         assert_eq!(names(to.path()), ["a.arw"]);
+
+        // A locked photo is copied too, and stays locked.
+        let mut locked = std::fs::metadata(&src).unwrap().permissions();
+        let unlocked = locked.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&src, locked).unwrap();
+        let second = to.path().join("b.arw");
+        copy_verified(&src, &second, 10).unwrap();
+        assert!(std::fs::metadata(&second).unwrap().permissions().readonly());
+        for file in [&src, &second] {
+            std::fs::set_permissions(file, unlocked.clone()).unwrap(); // or the folder can't be removed
+        }
     }
 }
