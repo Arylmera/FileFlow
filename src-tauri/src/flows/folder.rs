@@ -1,6 +1,6 @@
 //! Folder → folder: move what landed in a watched folder, and undo the last move.
 
-use crate::report::{emit_activity, emit_progress, error_lines, notify, RunTarget};
+use crate::report::{emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
 use crate::state::AppState;
 use fileflow_core::config::FolderRule;
 use fileflow_core::folder;
@@ -23,7 +23,8 @@ pub fn run_folder_move(app: &AppHandle<impl Runtime>, rule: &FolderRule) {
                 app.state::<AppState>().set_undo(&run.rule_key, report.moved.clone());
             }
             let errors = error_lines(report.failed.iter().map(|f| (f.src.as_path(), f.error.as_str())));
-            run.finished(app, moved, 0, failed, report.bytes, errors, msg);
+            let counts = Counts { ok: moved, skipped: 0, failed, bytes: report.bytes };
+            run.finished(app, counts, errors, msg);
         }
         Err(e) => {
             notify(app, true, "FileFlow — destination unavailable", &e.to_string());

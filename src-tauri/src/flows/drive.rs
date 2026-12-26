@@ -1,7 +1,7 @@
 //! Drive → folder: copy and verify a recognised drive, then erase and eject it as the
 //! rule says.
 
-use crate::report::{emit_activity, emit_progress, error_lines, notify, RunTarget};
+use crate::report::{emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
 use crate::schedule::auto_allowed;
 use crate::state::{AppState, PendingDrive};
 use crate::volume;
@@ -139,7 +139,8 @@ pub fn run_card_ingest(
     notify(app, f > 0, &format!("FileFlow — {}", rule.label), &summary);
     emit_activity(app, "drive", &summary);
     let errors = error_lines(report.failed.iter().map(|x| (x.src.as_path(), x.error.as_str())));
-    run.finished(app, c, s, f, report.bytes, errors, summary.clone());
+    let counts = Counts { ok: c, skipped: s, failed: f, bytes: report.bytes };
+    run.finished(app, counts, errors, summary);
 
     if !report.is_clean() {
         // All-or-nothing: any failure aborts both cleanup and eject. Card untouched.

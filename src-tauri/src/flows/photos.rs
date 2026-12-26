@@ -1,6 +1,6 @@
 //! Folder → Apple Photos: import what landed in a watched folder.
 
-use crate::report::{emit_activity, notify, RunTarget};
+use crate::report::{emit_activity, notify, Counts, RunTarget};
 use crate::state::AppState;
 use fileflow_core::config::{AlbumMode, Destination, FolderRule};
 use fileflow_core::folder;
@@ -95,7 +95,7 @@ fn do_photos_import(
             notify(app, false, "FileFlow — Photos", &msg);
             emit_activity(app, "photos", &msg);
             let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
-            run.finished(app, rep.imported, 0, 0, bytes, Vec::new(), msg);
+            run.finished(app, Counts { ok: rep.imported, bytes, ..Default::default() }, Vec::new(), msg);
             let archive = ingest::expand(archive_folder);
             if let Err(e) = photos::after_import(files, *after_import, &archive) {
                 emit_activity(app, "photos", &format!("after-import error: {e}"));

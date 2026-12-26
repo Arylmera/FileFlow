@@ -58,6 +58,15 @@ pub fn notify(app: &AppHandle<impl Runtime>, is_error: bool, title: &str, body: 
     }
 }
 
+/// What a run did, in files, and the bytes it wrote.
+#[derive(Clone, Copy, Default)]
+pub struct Counts {
+    pub ok: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub bytes: u64,
+}
+
 /// The rule a run belongs to — the fields every [`RunRecord`] for one rule shares.
 pub struct RunTarget {
     flow: &'static str,
@@ -100,46 +109,32 @@ impl RunTarget {
     /// nothing got through, else `partial`. A no-op re-scan (nothing done, nothing failed)
     /// isn't recorded: it would reset the lane's "last run" time while the count stays
     /// cumulative, so a no-op re-import would read as "44 files imported · just now".
-    #[allow(clippy::too_many_arguments)]
-    pub fn finished(
-        &self,
-        app: &AppHandle<impl Runtime>,
-        ok: usize,
-        skipped: usize,
-        failed: usize,
-        bytes: u64,
-        errors: Vec<String>,
-        detail: String,
-    ) {
-        if ok == 0 && failed == 0 {
+    pub fn finished(&self, app: &AppHandle<impl Runtime>, counts: Counts, errors: Vec<String>, detail: String) {
+        if counts.ok == 0 && counts.failed == 0 {
             return;
         }
-        let status = match (ok + skipped, failed) {
+        let status = match (counts.ok + counts.skipped, counts.failed) {
             (_, 0) => "ok",
             (0, _) => "failed",
             _ => "partial",
         };
-        self.record(app, ok, skipped, failed, status, detail, bytes, errors);
+        self.record(app, counts, status, errors, detail);
     }
 
     /// Record a run that couldn't complete (destination unavailable, Photos refused).
     /// Always recorded, so the Flow map flags the rule as needing attention.
     pub fn failed(&self, app: &AppHandle<impl Runtime>, failed: usize, detail: String) {
-        self.record(app, 0, 0, failed, "failed", detail, 0, Vec::new());
+        self.record(app, Counts { failed, ..Default::default() }, "failed", Vec::new(), detail);
     }
 
     /// Persist the run and emit a `run` event so an open Flow map refreshes live.
-    #[allow(clippy::too_many_arguments)]
     fn record(
         &self,
         app: &AppHandle<impl Runtime>,
-        ok: usize,
-        skipped: usize,
-        failed: usize,
+        counts: Counts,
         status: &str,
-        detail: String,
-        bytes: u64,
         errors: Vec<String>,
+        detail: String,
     ) {
         let rec = RunRecord {
             ts: chrono::Local::now().to_rfc3339(),
@@ -148,12 +143,12 @@ impl RunTarget {
             label: self.label.clone(),
             source: self.source.clone(),
             dest: self.dest.clone(),
-            ok,
-            skipped,
-            failed,
+            ok: counts.ok,
+            skipped: counts.skipped,
+            failed: counts.failed,
             status: status.to_string(),
             detail,
-            bytes,
+            bytes: counts.bytes,
             duration_ms: self.start.elapsed().as_millis() as u64,
             errors,
         };
