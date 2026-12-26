@@ -1,6 +1,6 @@
 // The dialog shell: backdrop, dialog role, Escape, and focus that stays inside. Written by
 // hand because <dialog> and `inert` are too new for the oldest macOS WebKit we support.
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)";
 
@@ -15,6 +15,11 @@ export function Modal({
 }) {
   const box = useRef<HTMLDivElement>(null);
 
+  // Give the focus back on close. Read during the first render, before autoFocus moves it;
+  // a layout effect, so it runs before a dialog that follows this one takes the focus.
+  const opener = useRef(document.activeElement as HTMLElement | null);
+  useLayoutEffect(() => () => opener.current?.focus(), []);
+
   // A dialog can open on its own (a drive finished): take the focus from the control behind
   // it, or the next Enter would press that. A child with autoFocus already has it.
   useEffect(() => {
@@ -25,13 +30,12 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
       if (e.key !== "Tab") return;
+      // Every step is ours: macOS WebKit skips buttons on its own Tab, and so leaves the dialog.
+      e.preventDefault();
       const items = [...box.current!.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const at = items.indexOf(document.activeElement as HTMLElement);
-      const leaves = e.shiftKey ? at <= 0 : at === -1 || at === items.length - 1;
-      if (leaves) {
-        e.preventDefault();
-        (e.shiftKey ? items[items.length - 1] : items[0])?.focus();
-      }
+      const next = e.shiftKey ? (at <= 0 ? items.length - 1 : at - 1) : (at + 1) % items.length;
+      items[next]?.focus();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
