@@ -29,10 +29,11 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Frontend typecheck + build
+      - name: Frontend typecheck, tests + build
         run: |
           npm ci
           npx tsc --noEmit
+          npm test
           npx vite build
 
   test-windows:

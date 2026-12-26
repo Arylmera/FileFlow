@@ -113,13 +113,14 @@ Settings live in a single config file, managed entirely from the UI — see [Fil
 
 ## Build from source
 
-**Prerequisites:** Rust ≥ 1.77, Node ≥ 18. On macOS: Xcode Command Line Tools; on
+**Prerequisites:** Rust ≥ 1.77, Node ≥ 18 (the interface tests need Node ≥ 22.22). On macOS: Xcode Command Line Tools; on
 Windows: the MSVC build tools (the Tauri bundler downloads WiX itself for the MSI).
 
 ```sh
 npm install
 npm run tauri dev             # run with hot-reload
 cargo test -p fileflow-core   # run the domain-logic tests
+npm test                      # run the interface tests
 ```
 
 Produce a release build:
