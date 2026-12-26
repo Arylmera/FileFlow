@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import type { Config } from "./api";
 import App from "./App";
@@ -200,4 +200,22 @@ test("a field is named by its label alone, with the help as its description", as
       expect(control.labels?.length, control.outerHTML).toBe(1);
     }
   }
+});
+
+test("the destination of a route shows its state and can be picked", async () => {
+  await start(config({ card: [card({ routes: [{ extensions: ["arw"], dest: "/raw", layout: "" }] })] }));
+  answer("dest_writable", (a: { path: string }) => a.path !== "/raw");
+  const picked = later<string>();
+  answer("plugin:dialog|open", () => picked.promise);
+  open("External Drive");
+  const row = within(document.querySelector<HTMLElement>(".route-row")!);
+  await row.findByText("unreachable");
+  const saved = await savedAfter(async () => {
+    fireEvent.click(row.getByRole("button", { name: "Choose…" }));
+    // An edit while the picker is open is kept.
+    fireEvent.change(row.getByLabelText("Folder structure"), { target: { value: "{year}" } });
+    picked.resolve("/archive");
+    await row.findByDisplayValue("/archive");
+  });
+  expect(saved.card[0].routes).toEqual([{ extensions: ["arw"], dest: "/archive", layout: "{year}" }]);
 });

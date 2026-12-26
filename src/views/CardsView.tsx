@@ -177,7 +177,9 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
 
           <RoutesEditor
             routes={card.routes}
-            onChange={(routes) => updateCard(i, { routes })}
+            onChange={(change) =>
+              patch((c) => ({ card: c.card.map((r, j) => (j === i ? { ...r, routes: change(r.routes) } : r)) }))
+            }
           />
 
           <Group title="When a drive is connected">
@@ -247,12 +249,12 @@ function RoutesEditor({
   onChange,
 }: {
   routes: Route[];
-  onChange: (r: Route[]) => void;
+  onChange: (change: (current: Route[]) => Route[]) => void; // a picked folder arrives late
 }) {
   const update = (i: number, p: Partial<Route>) =>
-    onChange(routes.map((r, j) => (j === i ? { ...r, ...p } : r)));
-  const add = () => onChange([...routes, { extensions: [], dest: "", layout: "" }]);
-  const remove = (i: number) => onChange(routes.filter((_, j) => j !== i));
+    onChange((all) => all.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const add = () => onChange((all) => [...all, { extensions: [], dest: "", layout: "" }]);
+  const remove = (i: number) => onChange((all) => all.filter((_, j) => j !== i));
 
   return (
     <Group title="Split by file type (optional)">
@@ -269,13 +271,12 @@ function RoutesEditor({
             value={r.extensions}
             onChange={(v) => update(i, { extensions: v })}
           />
-          <Field label="Destination" help="Blank = the destination above.">
-            <input
-              placeholder="~/Archive/RAW"
-              value={r.dest}
-              onChange={(e) => update(i, { dest: e.target.value })}
-            />
-          </Field>
+          <DestField
+            help="Blank = the destination above."
+            placeholder="~/Archive/RAW"
+            value={r.dest}
+            onChange={(v) => update(i, { dest: v })}
+          />
           <Field label="Folder structure" help="Blank = the structure above.">
             <input
               placeholder="{year}/{date}"
