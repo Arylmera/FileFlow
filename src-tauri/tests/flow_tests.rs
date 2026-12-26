@@ -11,6 +11,7 @@ use fileflow_lib::flows::run_now;
 use fileflow_lib::schedule::auto_allowed;
 use fileflow_lib::state::{AppState, RunRecord};
 use fileflow_lib::watchers::{self, WatcherHandles};
+use chrono::{Local, TimeZone};
 use fileflow_core::config::{CardRule, Config};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -78,7 +79,8 @@ impl Bench {
 /// Write a file dated 2026-06-20 (old enough for the "still being written" check).
 fn put(path: &Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
-    let noon = SystemTime::UNIX_EPOCH + Duration::from_secs(1_781_956_800); // 2026-06-20 12:00 UTC
+    // Local noon: the folders carry the local date, so UTC would fail far to the east.
+    let noon: SystemTime = Local.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap().into();
     std::fs::File::options().write(true).open(path).unwrap().set_modified(noon).unwrap();
 }
 
