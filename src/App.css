@@ -802,25 +802,12 @@ details.card-edit[open] > .card-head::before {
   opacity: 0.5;
 }
 
-/* actions reveal on hover/keyboard focus; scrim fades the dest text beneath them */
 .lane-actions {
-  position: absolute;
-  right: var(--s3);
-  top: 50%;
-  transform: translateY(-50%);
+  grid-column: 1 / -1; /* their own line, so they hide no text */
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
-  padding-left: 40px;
-  background: linear-gradient(90deg, transparent, var(--surface) 28px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t);
-}
-
-.lane:hover .lane-actions,
-.lane:focus-within .lane-actions {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .lane-actions button {

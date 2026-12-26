@@ -422,3 +422,10 @@ test("a launch setting that can't be changed says so", async () => {
   expect(box.checked).toBe(false);
   screen.getByRole("button", { name: "✓ Saved" });
 });
+
+test("the actions of a rule are not hidden until the mouse is over them", () => {
+  const css = Object.values(import.meta.glob("./App.css", { query: "?raw", import: "default", eager: true }))[0] as string;
+  expect(css).toMatch(/\.lane-actions \{/);
+  expect(css).not.toMatch(/(:hover|:focus-within) \.lane-actions/);
+  expect(css.match(/\.lane-actions \{[^}]*/)![0]).not.toMatch(/opacity|visibility|pointer-events|absolute/);
+});
