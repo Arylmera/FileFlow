@@ -1037,3 +1037,22 @@ fn a_file_that_cannot_be_cleaned_up_does_not_stop_the_others() {
         assert!(!last.exists(), "the next file is still handled");
     }
 }
+
+#[test]
+fn a_destination_around_the_watch_folder_does_not_hide_its_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    let watch = dir.path().join("in");
+    write_file(&watch.join("a.txt"), b"a", DAY_A);
+    write_file(&watch.join("sub/b.txt"), b"b", DAY_A);
+    let mut rule = folder_rule(watch.to_str().unwrap(), dir.path().to_str().unwrap());
+    rule.recursive = true;
+    let done = run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap();
+    assert_eq!((done.moved.len(), done.failed.len()), (2, 0));
+
+    // A layout that leads back into the watch folder: a file that is there already stays, and
+    // is not counted as moved again and again.
+    rule.target = fileflow_core::config::Destination::Folder { dest: dir.path().to_str().unwrap().into(), layout: "in/{year}".into() };
+    write_file(&watch.join("c.txt"), b"c", DAY_A);
+    assert_eq!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.len(), 1);
+    assert!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.is_empty());
+}

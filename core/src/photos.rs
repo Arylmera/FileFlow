@@ -1,7 +1,7 @@
 //! Apple Photos import via `osascript`. (PhotoKit Swift sidecar is a future upgrade, §14.)
 
 use crate::config::AfterImport;
-use crate::ingest::FailedCopy;
+use crate::ingest::{canon, FailedCopy};
 use crate::util::{ext_matches, is_hidden, move_file, NameFilter};
 use crate::{layout, Error, Result};
 use std::collections::BTreeMap;
@@ -50,7 +50,10 @@ pub fn scan_folder_deep(
     recursive: bool,
     skip: &[PathBuf],
 ) -> Vec<PathBuf> {
-    let skip: Vec<PathBuf> = skip.iter().map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())).collect();
+    // A destination that holds the whole watch folder is no reason to skip its subfolders.
+    let real = canon(folder);
+    let around = |s: &PathBuf| real != *s && real.starts_with(s);
+    let skip: Vec<PathBuf> = skip.iter().map(|p| canon(p)).filter(|s| !around(s)).collect();
     let walker = walkdir::WalkDir::new(folder)
         .min_depth(1)
         .max_depth(if recursive { usize::MAX } else { 1 })

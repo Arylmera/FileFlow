@@ -106,6 +106,7 @@ pub fn run_folder_move(
         };
         let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
         match move_file(f, &dir.join(name)) {
+            Ok(dest) if dest == *f => {} // it was already where it belongs
             Ok(dest) => {
                 report.bytes += len;
                 report.moved.push(Moved { src: f.clone(), dest });
