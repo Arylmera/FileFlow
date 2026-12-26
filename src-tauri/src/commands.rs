@@ -103,8 +103,8 @@ pub fn prepare_ingest(state: State<AppState>, uuid: String) -> Result<Vec<DateGr
 }
 
 /// Manual card ingest. `names` maps `YYYY-MM-DD` → folder name (one entry in single mode).
-/// Runs on a background thread; progress streams via `activity` events.
-#[tauri::command]
+/// `async`: it looks for the drive first. The copy has its own thread; progress streams via `activity` events.
+#[tauri::command(async)]
 pub fn run_ingest_now(
     app: AppHandle,
     uuid: String,
@@ -119,13 +119,13 @@ pub fn run_ingest_now(
 }
 
 /// The user's answer to a `drive-pending` confirmation: erase and/or eject the drive.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn finish_drive(app: AppHandle, uuid: String, erase: bool, eject: bool) -> Result<(), String> {
     flows::drive::finish_drive(&app, &uuid, erase, eject)
 }
 
 /// Manually eject a mounted volume by its mount path. Independent of any rule.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn eject_now(path: PathBuf) -> Result<(), String> {
     if volume::is_boot_volume(&path) {
         return Err("refusing to eject the boot disk".into());

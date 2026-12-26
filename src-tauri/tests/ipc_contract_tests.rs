@@ -189,3 +189,17 @@ fn powershell_never_shows_a_window() {
     }
     assert_eq!(found, 2);
 }
+
+/// A plain command runs on the main thread, and the window stands still until it is done.
+#[test]
+fn slow_commands_run_off_the_main_thread() {
+    let source = read("src-tauri/src/commands.rs");
+    for name in SLOW {
+        let before = source.split(&format!("\npub fn {name}(")).next().unwrap();
+        assert_eq!(before.lines().last(), Some("#[tauri::command(async)]"), "{name}");
+    }
+}
+
+/// They ask the system about the drives, read many files, or wait for a share.
+const SLOW: [&str; 6] =
+    ["list_mounted_cards", "prepare_ingest", "run_ingest_now", "finish_drive", "eject_now", "dest_writable"];
