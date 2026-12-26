@@ -41,8 +41,15 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // Text selected in a field with the mouse let go outside is a click on the backdrop, too.
+  const pressed = useRef(false);
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => (pressed.current = e.target === e.currentTarget)}
+      onClick={(e) => pressed.current && e.target === e.currentTarget && onClose()}
+    >
       <div
         ref={box}
         className="modal"
@@ -50,7 +57,6 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        onClick={(e) => e.stopPropagation()}
       >
         {children}
       </div>

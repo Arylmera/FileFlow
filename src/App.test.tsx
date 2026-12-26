@@ -325,3 +325,21 @@ test("a drive is not imported with rules that are not saved", async () => {
   await waitFor(() => expect(alerts()).toEqual(["Save your changes first."]));
   expect([...callsOf("run_ingest_now"), ...callsOf("prepare_ingest")]).toEqual([]);
 });
+
+test("a dialog closes only on a click that began outside it", async () => {
+  await start();
+  await send("card-ready", { uuid: "CARD-1", label: "Sony", volume_root: "", dates: oneDate });
+  const outside = document.querySelector(".modal-backdrop")!;
+  // Selecting text and letting go outside: the browser then clicks the backdrop.
+  fireEvent.mouseDown(screen.getByPlaceholderText("e.g. Holiday"));
+  fireEvent.mouseUp(outside);
+  fireEvent.click(outside);
+  expect(screen.queryByRole("dialog")).not.toBeNull();
+  fireEvent.mouseDown(outside);
+  fireEvent.mouseUp(screen.getByRole("dialog"));
+  fireEvent.click(screen.getByRole("dialog"));
+  expect(screen.queryByRole("dialog")).not.toBeNull();
+  fireEvent.mouseDown(outside);
+  fireEvent.click(outside);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
