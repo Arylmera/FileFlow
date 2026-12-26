@@ -423,8 +423,13 @@ test("a launch setting that can't be changed says so", async () => {
   screen.getByRole("button", { name: "✓ Saved" });
 });
 
+const css = Object.values(import.meta.glob("./App.css", { query: "?raw", import: "default", eager: true }))[0] as string;
+
+test("no control is drawn out of the order that the Tab key follows", () => {
+  expect(css).not.toMatch(/[\s;{]order:|-reverse/);
+});
+
 test("the actions of a rule are not hidden until the mouse is over them", () => {
-  const css = Object.values(import.meta.glob("./App.css", { query: "?raw", import: "default", eager: true }))[0] as string;
   expect(css).toMatch(/\.lane-actions \{/);
   expect(css).not.toMatch(/(:hover|:focus-within) \.lane-actions/);
   expect(css.match(/\.lane-actions \{[^}]*/)![0]).not.toMatch(/opacity|visibility|pointer-events|absolute/);
