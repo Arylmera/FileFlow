@@ -197,7 +197,7 @@ Rust + Tauri 2 + React/TypeScript. Domain logic lives in a pure, Tauri-free `cor
 
 ```
 core/        pure domain logic (config, ingest, photos) — `cargo test -p fileflow-core`
-src-tauri/   Tauri shell: watchers, commands, tray, state
+src-tauri/   Tauri shell: watchers (what starts a run), flows (what a run does), commands, tray, state
 src/         React control panel
 ```
 

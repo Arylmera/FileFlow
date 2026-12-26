@@ -1,7 +1,7 @@
 //! Thin, typed IPC surface over the core engine + watchers.
 
 use crate::state::{ActivityEntry, AppState, MonthStats, RunRecord};
-use crate::{volume, watchers};
+use crate::{flows, volume, watchers};
 use fileflow_core::config::{AfterImport, CardRule, Config, Destination, EjectPolicy};
 use fileflow_core::ingest::{self, DateGroup};
 use std::collections::BTreeMap;
@@ -115,7 +115,7 @@ pub fn run_ingest_now(
 ) -> Result<(), String> {
     let (rule, volume_root, dest) = resolve_card(&app.state::<AppState>(), &uuid)?;
     std::thread::spawn(move || {
-        watchers::run_card_ingest(&app, &rule, &volume_root, &names, &dest);
+        flows::drive::run_card_ingest(&app, &rule, &volume_root, &names, &dest);
     });
     Ok(())
 }
@@ -123,7 +123,7 @@ pub fn run_ingest_now(
 /// The user's answer to a `drive-pending` confirmation: erase and/or eject the drive.
 #[tauri::command]
 pub fn finish_drive(app: AppHandle, uuid: String, erase: bool, eject: bool) -> Result<(), String> {
-    watchers::finish_drive(&app, &uuid, erase, eject)
+    flows::drive::finish_drive(&app, &uuid, erase, eject)
 }
 
 /// Manually eject a mounted volume by its mount path. Independent of any rule.
@@ -140,13 +140,13 @@ pub fn eject_now(path: PathBuf) -> Result<(), String> {
 /// name-prompting emits `photos-ready`; everything else runs immediately.
 #[tauri::command]
 pub fn run_folder_now(app: AppHandle, index: usize) {
-    std::thread::spawn(move || watchers::run_now(&app, index));
+    std::thread::spawn(move || flows::run_now(&app, index));
 }
 
 /// Import the Photos folder rule at `index` with a date→name map (confirmed naming form).
 #[tauri::command]
 pub fn run_photos_import_now(app: AppHandle, index: usize, names: BTreeMap<String, String>) {
-    std::thread::spawn(move || watchers::run_photos_import_named(&app, index, &names));
+    std::thread::spawn(move || flows::photos::run_photos_import_named(&app, index, &names));
 }
 
 #[tauri::command]
@@ -169,7 +169,7 @@ pub fn get_stats(state: State<AppState>) -> Vec<MonthStats> {
 /// Revert a folder rule's last move (`rule_key` = `folder:{watch}`).
 #[tauri::command]
 pub fn undo_last(app: AppHandle, rule_key: String) -> Result<String, String> {
-    watchers::undo_last(&app, &rule_key)
+    flows::folder::undo_last(&app, &rule_key)
 }
 
 /// Rule keys whose last move can be undone.

@@ -1,7 +1,11 @@
 mod commands;
-pub mod state; // `pub` for the tests in tests/
+// `pub` for the tests in tests/.
+pub mod flows;
+mod report;
+pub mod schedule;
+pub mod state;
 mod volume;
-pub mod watchers; // same
+pub mod watchers;
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -84,7 +88,7 @@ pub fn run() {
                             let folders = a.state::<state::AppState>().snapshot().folders;
                             for (i, r) in folders.iter().enumerate() {
                                 if r.is_photos() {
-                                    watchers::run_now(&a, i);
+                                    flows::run_now(&a, i);
                                 }
                             }
                         });

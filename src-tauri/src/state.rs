@@ -40,7 +40,7 @@ pub struct RunRecord {
     pub bytes: u64,       // bytes written (copied/moved/imported)
     #[serde(default)]
     pub duration_ms: u64,
-    /// Per-file failures, `name: error`, capped (see `watchers::MAX_ERRORS`).
+    /// Per-file failures, `name: error`, capped (see `report::MAX_ERRORS`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
 }
