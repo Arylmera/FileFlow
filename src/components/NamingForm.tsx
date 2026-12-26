@@ -1,5 +1,5 @@
 // The shared "name this import" modal, driven by either flow (card or Photos).
-import { useState } from "react";
+import { useRef, useState } from "react";
 import * as api from "../api";
 import type { DateGroup, NameMode } from "../api";
 import { Field } from "./fields";
@@ -22,7 +22,13 @@ export function NamingForm({
   const [single, setSingle] = useState("");
   const [perDate, setPerDate] = useState<Record<string, string>>({});
 
+  const [busy, setBusy] = useState(false);
+  const sent = useRef(false); // a double click arrives before React draws the disabled button
+
   async function confirm() {
+    if (sent.current) return;
+    sent.current = true;
+    setBusy(true);
     const names: Record<string, string> =
       mode === "single"
         ? Object.fromEntries(req.dates.map((d) => [d.date, single]))
@@ -33,6 +39,8 @@ export function NamingForm({
       onClose();
     } catch (e) {
       alert(String(e));
+      sent.current = false;
+      setBusy(false);
     }
   }
 
@@ -68,7 +76,7 @@ export function NamingForm({
       )}
       <div className="row end">
         <button onClick={onClose}>Cancel</button>
-        <button className="primary" onClick={confirm}>
+        <button className="primary" disabled={busy} onClick={confirm}>
           Import {total} files
         </button>
       </div>

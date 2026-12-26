@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import type { Config } from "./api";
 import App from "./App";
@@ -279,4 +279,26 @@ test("a change made while the app waits for the system is kept", async () => {
   });
   expect(saved.app).toMatchObject({ autostart: true, start_minimized: true });
   expect(saved.folder[0]).toMatchObject({ label: "Scans", watch: "/picked" });
+});
+
+const oneDate = [{ date: "2026-06-20", year: "2026", file_count: 3 }];
+
+test("a double click starts one import, and after an error it can be tried again", async () => {
+  await start();
+  await send("card-ready", { uuid: "CARD-1", label: "Sony", volume_root: "", dates: oneDate });
+  const refused = later<void>();
+  answer("run_ingest_now", () => refused.promise.then(() => Promise.reject("the drive is busy")));
+  const button = screen.getByRole<HTMLButtonElement>("button", { name: "Import 3 files" });
+  act(() => {
+    button.click();
+    button.click();
+  });
+  expect(button.disabled).toBe(true);
+  refused.resolve();
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(callsOf("run_ingest_now")).toHaveLength(1);
+  answer("run_ingest_now", null);
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(callsOf("run_ingest_now")).toHaveLength(2);
 });
