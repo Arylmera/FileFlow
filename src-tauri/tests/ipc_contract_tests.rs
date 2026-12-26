@@ -203,3 +203,16 @@ fn slow_commands_run_off_the_main_thread() {
 /// They ask the system about the drives, read many files, or wait for a share.
 const SLOW: [&str; 7] =
     ["undo_last", "list_mounted_cards", "prepare_ingest", "run_ingest_now", "finish_drive", "eject_now", "dest_writable"];
+
+/// What the window may load and run: only what is in the app, and only its own commands.
+#[test]
+fn the_window_loads_nothing_from_outside() {
+    let conf: Value = serde_json::from_str(&read("src-tauri/tauri.conf.json")).unwrap();
+    let csp = conf["app"]["security"]["csp"].as_str().expect("a content security policy");
+    assert!(csp.starts_with("default-src 'none';"), "{csp}");
+    for rule in csp.split(';').skip(1) {
+        for source in rule.split_whitespace().skip(1) {
+            assert!(["'self'", "'none'", "ipc:", "http://ipc.localhost"].contains(&source), "{source} in {rule}");
+        }
+    }
+}
