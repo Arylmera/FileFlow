@@ -411,6 +411,17 @@ test("the launch setting of a loaded file is applied on Save, and an error is sh
   expect(callsOf("plugin:autostart|is_enabled")).toHaveLength(before);
 });
 
+test("a loaded file turns the launch setting on, also when the saved rules said so already", async () => {
+  await start();
+  answer("plugin:dialog|open", "/rules.toml");
+  answer("import_config", config());
+  answerQuestions(true);
+  open("Settings");
+  fireEvent.click(screen.getByRole("button", { name: /^Import/ }));
+  await waitFor(() => open("Save changes"));
+  await waitFor(() => expect(callsOf("plugin:autostart|enable")).toHaveLength(1));
+});
+
 test("a launch setting that can't be changed says so", async () => {
   await start();
   answer("plugin:autostart|enable", () => Promise.reject("access denied"));

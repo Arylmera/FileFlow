@@ -44,14 +44,11 @@ export default function App() {
   // The drive whose photo dates are being read.
   const [preparing, setPreparing] = useState<{ uuid: string; label: string } | null>(null);
   const preparingRef = useRef(false);
-  const launchAtLogin = useRef(true); // the value of the last save
+  const applyLaunch = useRef(false); // a loaded file waits for Save to set "Launch at login"
   const [platform, setPlatform] = useState("macos");
 
   useEffect(() => {
-    api.getConfig().then((c) => {
-      launchAtLogin.current = c.app.autostart;
-      setConfig(c);
-    });
+    api.getConfig().then(setConfig);
     api.getActivity(100).then(setActivity);
     api.getPlatform().then(setPlatform);
 
@@ -96,12 +93,11 @@ export default function App() {
   async function save() {
     try {
       await api.saveConfig(config);
-      // A file that was loaded can hold another choice. Only a change counts: the settings
-      // of a new or damaged file are no choice.
-      const { autostart } = config.app;
-      if (autostart !== launchAtLogin.current) {
-        await setLaunchAtLogin(autostart)
-          .then(() => (launchAtLogin.current = autostart))
+      // Only for a file that was loaded: the box itself acts at once, and the settings of a
+      // new or damaged file are no choice.
+      if (applyLaunch.current) {
+        await setLaunchAtLogin(config.app.autostart)
+          .then(() => (applyLaunch.current = false))
           .catch((e) => alert(`Saved, but "Launch at login" could not be changed: ${e}`));
       }
       if (current.current === config) setDirty(false); // else there are newer edits
@@ -197,7 +193,16 @@ export default function App() {
         )}
         {tab === "activity" && <ActivityView activity={activity} />}
         {tab === "settings" && (
-          <SettingsView config={config} patch={patchConfig} isMac={platform === "macos"} dirty={dirty} />
+          <SettingsView
+            config={config}
+            patch={patchConfig}
+            onLoad={(loaded) => {
+              applyLaunch.current = true;
+              patchConfig(loaded);
+            }}
+            isMac={platform === "macos"}
+            dirty={dirty}
+          />
         )}
       </main>
 

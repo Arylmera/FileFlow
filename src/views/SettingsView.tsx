@@ -11,11 +11,13 @@ import { setLaunchAtLogin } from "../lib/util";
 export function SettingsView({
   config,
   patch,
+  onLoad,
   isMac,
   dirty,
 }: {
   config: Config;
   patch: (p: ConfigPatch) => void;
+  onLoad: (loaded: Config) => void; // a file that replaces everything
   isMac: boolean;
   dirty: boolean;
 }) {
@@ -214,7 +216,7 @@ export function SettingsView({
                 const n = loaded.card.length + loaded.folder.length;
                 const question = `Replace your current rules and settings with the ${n} rule(s) in this file?`;
                 if (!(await confirm(question, { title: "FileFlow", okLabel: "Replace", cancelLabel: "Cancel" }))) return;
-                patch(loaded);
+                onLoad(loaded);
               } catch (e) {
                 alert(`Couldn't load that file: ${e}`);
               }
