@@ -343,3 +343,12 @@ test("a dialog closes only on a click that began outside it", async () => {
   fireEvent.click(outside);
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("a drive that is connected shows on the open Devices page", async () => {
+  await start();
+  open("Devices");
+  await screen.findByText("No volumes detected.");
+  answer("list_mounted_cards", [mounted]);
+  await send("drives-changed", null);
+  await screen.findByRole("button", { name: "Import now" });
+});

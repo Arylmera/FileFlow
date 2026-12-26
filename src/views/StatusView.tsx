@@ -23,9 +23,12 @@ export function StatusView({
   };
   useEffect(() => {
     refresh();
-    const u = listen<boolean>("paused-changed", (e) => setPaused(e.payload));
+    const unlisten = [
+      listen<boolean>("paused-changed", (e) => setPaused(e.payload)),
+      listen("drives-changed", refresh),
+    ];
     return () => {
-      u.then((f) => f());
+      unlisten.forEach((u) => u.then((f) => f()));
     };
   }, []);
 

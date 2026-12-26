@@ -183,6 +183,7 @@ fn volume_worker(app: AppHandle<impl Runtime>, rx: mpsc::Receiver<()>) {
         std::thread::sleep(Duration::from_millis(1500)); // let the mount settle
         let now = volume::mounted_volumes();
         if now != seen {
+            let _ = app.emit("drives-changed", ());
             // A mount/unmount can bring a watched folder (NAS share, external drive)
             // into or out of existence — rebind so it's picked up without a restart.
             rebind_folders(&app);
