@@ -58,9 +58,8 @@ pub fn start(app: &tauri::App<impl Runtime>) -> Result<(), Box<dyn std::error::E
         std::thread::spawn(move || {
             // Exits when the receiver is dropped (app shutdown).
             while vtx.send(()).is_ok() {
-                // Each poke shells out to PowerShell for the volume list, so poll
-                // gently — a card inserted between polls is picked up a few seconds
-                // later, which is invisible next to the copy itself.
+                // A card inserted between polls is picked up a few seconds later, which
+                // is invisible next to the copy itself.
                 std::thread::sleep(Duration::from_secs(5));
             }
         });

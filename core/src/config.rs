@@ -118,10 +118,8 @@ pub struct CardRule {
     pub exclude: String,
     /// Per-extension destination overrides (RAW→A, JPG→B). Tried in order, first match
     /// wins; files matching no route fall back to the rule's own `dest`/`layout`.
-    /// Empty = a single destination. Must stay the LAST field: it serializes as an
-    /// array-of-tables (`[[card.routes]]`) and the `toml` serializer needs every scalar
-    /// key emitted before it. (No serde rename — the field name is the wire key the TS
-    /// IPC layer reads, so TOML and JSON must agree on `routes`.)
+    /// Empty = a single destination. (No serde rename — the field name is the wire key
+    /// the TS IPC layer reads, so TOML and JSON must agree on `routes`.)
     #[serde(default)]
     pub routes: Vec<Route>,
     /// Optional second destination (3-2-1 backup): every file is also copied and

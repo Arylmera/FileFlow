@@ -24,8 +24,6 @@ export function FoldersView({
   const remove = (i: number) => patch({ folder: config.folder.filter((_, j) => j !== i) });
   const addFolder = () => patch({ folder: [...config.folder, api.newFolder()] });
   const addPhotos = () => patch({ folder: [...config.folder, api.newPhotosFolder()] });
-  // A rule loaded from disk only carries its own kind's fields; flipping kind
-  // backfills the other kind's defaults so its form fields are defined.
   // Which saved rules are actually being watched (a missing folder isn't).
   const [watched, setWatched] = useState<boolean[]>([]);
   useEffect(() => {
@@ -35,6 +33,8 @@ export function FoldersView({
       sub.then((f) => f());
     };
   }, []);
+  // A rule loaded from disk only carries its own kind's fields; flipping kind
+  // backfills the other kind's defaults so its form fields are defined.
   const flipKind = (i: number, kind: FolderKind) => {
     const base = kind === "photos" ? api.newPhotosFolder() : api.newFolder();
     update(i, { ...base, ...config.folder[i], kind });

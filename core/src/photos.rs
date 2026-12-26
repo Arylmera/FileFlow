@@ -93,11 +93,10 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Build the AppleScript that ensures the album exists and imports `files` into it.
+/// Build the AppleScript that imports `files` into Photos.
 ///
 /// `skip_duplicates` maps to Photos' `skip check duplicates` flag: `true` skips files
-/// already in the library; `false` imports everything.
-/// Build the AppleScript. `album: None` imports into the library only (no album);
+/// already in the library; `false` imports everything. `album: None` imports into the library only (no album);
 /// `Some(name)` ensures that album exists and imports into it.
 pub fn build_import_script(files: &[PathBuf], album: Option<&str>, skip_duplicates: bool) -> String {
     let file_list = files

@@ -531,36 +531,12 @@ fn eject_backend(_volume_root: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Fresh unique temp dir, removed on drop. std-only so core keeps zero dev-deps.
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "fileflow-test-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     // The public ingest/cleanup pipeline is covered by tests/core_tests.rs; this module
     // only tests what's private to this file.
     #[test]
     fn dest_inside_card_is_refused() {
-        let card = TempDir::new();
+        let card = tempfile::tempdir().unwrap();
         let inner = card.path().join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         assert!(matches!(
