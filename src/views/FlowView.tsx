@@ -154,7 +154,7 @@ export function FlowView({
 
   async function undoLane(l: Lane) {
     try {
-      const question = `Put the files from “${l.label}”'s last move back in ${l.source}?`;
+      const question = `Put the files from “${l.label}”'s last move back where they were?`;
       if (!(await confirm(question, { title: "FileFlow", okLabel: "Undo the move", cancelLabel: "Cancel" }))) return;
       alert(await api.undoLast(l.key));
     } catch (e) {
@@ -320,7 +320,7 @@ function ErrorList({ errors, failed }: { errors: string[]; failed: number }) {
   return (
     <details className="run-errors">
       <summary>
-        {fmtCount(failed)} file{failed === 1 ? "" : "s"} failed — show why
+        {failed === 0 ? "Some files were not cleaned up" : `${fmtCount(failed)} file${failed === 1 ? "" : "s"} failed`} — show why
       </summary>
       <ul>
         {errors.map((e, i) => (

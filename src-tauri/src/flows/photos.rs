@@ -3,9 +3,9 @@
 use crate::report::{emit_activity, error_lines, notify, Counts, RunTarget};
 use crate::running::{folder_lock, Running};
 use crate::state::AppState;
-use fileflow_core::config::{AlbumMode, Destination, FolderRule};
+use fileflow_core::config::{AfterImport, AlbumMode, Destination, FolderRule};
 use fileflow_core::folder;
-use fileflow_core::ingest::{self, DateGroup};
+use fileflow_core::ingest::{self, DateGroup, FailedCopy};
 use fileflow_core::photos;
 use fileflow_core::util::{NameFilter, Stamp};
 use fileflow_core::Error;
@@ -115,13 +115,20 @@ pub fn import_files(
             if failed > 0 {
                 msg += &format!(", {failed} failed");
             }
-            notify(app, failed > 0, "FileFlow — Photos", &msg);
-            emit_activity(app, "photos", &msg);
             let bytes = rep.imported.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
             let archive = ingest::expand(archive_folder);
-            let same = |f: &&PathBuf| before.iter().any(|(b, stamp)| b == f && stamp.matches(f));
-            let safe: Vec<PathBuf> = rep.imported.iter().filter(same).cloned().collect();
-            let kept = photos::after_import(&safe, *after_import, &archive);
+            let same = |f: &PathBuf| before.iter().any(|(b, stamp)| *b == f && stamp.matches(f));
+            let (safe, changed): (Vec<PathBuf>, Vec<PathBuf>) = rep.imported.iter().cloned().partition(same);
+            let mut kept = photos::after_import(&safe, *after_import, &archive);
+            if *after_import != AfterImport::Leave {
+                let error = "changed during the import";
+                kept.extend(changed.into_iter().map(|src| FailedCopy { src, error: error.into() }));
+            }
+            if !kept.is_empty() {
+                msg += &format!(", {} imported but not cleaned up", kept.len());
+            }
+            notify(app, failed > 0 || !kept.is_empty(), "FileFlow — Photos", &msg);
+            emit_activity(app, "photos", &msg);
             let kept: Vec<_> = kept.iter().map(|f| (f.src.as_path(), format!("imported, but not cleaned up: {}", f.error))).collect();
             for line in error_lines(kept.iter().map(|(f, e)| (*f, e.as_str()))) {
                 emit_activity(app, "photos", &line);

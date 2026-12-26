@@ -457,6 +457,9 @@ fn a_file_that_changes_during_the_import_is_kept() {
         Ok("1 ok\n2 ok\n3 ok\n".into())
     });
     assert_eq!(std::fs::read(&files[0]).unwrap(), b"a newer export");
+    let run = b.last_run();
+    assert_eq!((run.failed, run.errors.len()), (0, 1), "{:?}", run.errors);
+    assert!(run.errors[0].ends_with("changed during the import") && run.detail.contains("1 imported but not cleaned up"));
     assert!(!files[1].exists() && !files[2].exists());
 }
 
