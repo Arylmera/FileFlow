@@ -194,7 +194,7 @@ export function FoldersView({
               <DestField
                 value={rule.dest}
                 onChange={(v) => update(i, { dest: v })}
-                help="Where files are moved — a folder on this Mac, a cloud folder, a network share, or an external drive."
+                help="Where files are moved — a folder on this computer, a cloud folder, a network share, or an external drive."
               />
               <Field
                 label="Folder structure"

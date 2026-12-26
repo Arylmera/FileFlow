@@ -58,7 +58,7 @@ export function StatusView({
     <section>
       <header className="view-head">
         <div>
-          <h2>Status</h2>
+          <h2>Devices</h2>
           <p className="subtitle">
             Watchers run in the background. Connect a drive or drop a Lightroom export to start an import.
           </p>

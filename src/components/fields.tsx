@@ -161,7 +161,7 @@ export function DestField({
       badge={badge}
       help={
         help ??
-        "Where photos are copied — a folder on this Mac, a cloud folder (OneDrive, iCloud…), a network share, or an external drive."
+        "Where photos are copied — a folder on this computer, a cloud folder (OneDrive, iCloud…), a network share, or an external drive."
       }
     >
       <div className="row">
