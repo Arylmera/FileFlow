@@ -381,7 +381,15 @@ enum Resolved {
 /// the first name that no other source claimed this run and that is either free (→ `Write`)
 /// or holds a byte-identical file (→ `Skip`). A different file — or a name another source
 /// already took, even with matching bytes — is stepped over, never overwritten or shared.
-fn resolve_target(pc: &PlannedCopy, src_len: u64, claimed: &HashSet<PathBuf>) -> Resolved {
+///
+/// Only a name that is really absent is free. When the look at it fails (no access, a share
+/// that went away), nobody knows what is there, so the copy fails. `look` is `fs::metadata`.
+fn resolve_target(
+    pc: &PlannedCopy,
+    src_len: u64,
+    claimed: &HashSet<PathBuf>,
+    look: impl Fn(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> std::io::Result<Resolved> {
     let base = pc.dest_path.file_name().map(PathBuf::from).unwrap_or_default();
     let mut k = 0usize;
     loop {
@@ -396,10 +404,11 @@ fn resolve_target(pc: &PlannedCopy, src_len: u64, claimed: &HashSet<PathBuf>) ->
             k += 1;
             continue;
         }
-        match std::fs::metadata(&cand) {
-            Err(_) => return Resolved::Write(cand), // free slot
+        match look(&cand) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Resolved::Write(cand)), // free slot
+            Err(e) => return Err(e),
             Ok(m) if m.len() == src_len && files_equal(&pc.src, &cand, src_len) => {
-                return Resolved::Skip(cand); // identical file already imported here
+                return Ok(Resolved::Skip(cand)); // identical file already imported here
             }
             Ok(_) => k += 1, // a different file holds this name → try the next
         }
@@ -435,14 +444,18 @@ pub fn run_ingest(plan: &[PlannedCopy], mut on_progress: impl FnMut(usize, usize
         // *this* source's bytes are already there, else copy to the first free name. Never
         // overwrites a different file, and never lets two distinct sources share one name —
         // the safety net for {seq} renames and rollover-dir clashes (incl. identical bytes).
-        let dest_path = match resolve_target(pc, src_len, &claimed) {
-            Resolved::Skip(p) => {
+        let dest_path = match resolve_target(pc, src_len, &claimed, |p| std::fs::metadata(p)) {
+            Err(e) => {
+                report.failed.push(FailedCopy { src: pc.src.clone(), error: e.to_string() });
+                continue;
+            }
+            Ok(Resolved::Skip(p)) => {
                 claimed.insert(p);
                 report.skipped.push(pc.src.clone());
                 folders.insert(pc.folder.clone());
                 continue;
             }
-            Resolved::Write(p) => {
+            Ok(Resolved::Write(p)) => {
                 claimed.insert(p.clone());
                 p
             }
@@ -565,5 +578,21 @@ mod tests {
             check_dest(&inner, card.path()),
             Err(Error::DestInsideCard(_))
         ));
+    }
+
+    #[test]
+    fn only_an_absent_name_is_free() {
+        use std::io::ErrorKind;
+        let dir = tempfile::tempdir().unwrap();
+        let pc = PlannedCopy {
+            src: dir.path().join("a.arw"),
+            root: dir.path().into(),
+            folder: String::new(),
+            dest_dir: dir.path().into(),
+            dest_path: dir.path().join("a.arw"),
+        };
+        let resolve = |kind: ErrorKind| resolve_target(&pc, 1, &HashSet::new(), |_| Err(kind.into()));
+        assert!(matches!(resolve(ErrorKind::NotFound), Ok(Resolved::Write(p)) if p == pc.dest_path));
+        assert!(matches!(resolve(ErrorKind::PermissionDenied), Err(e) if e.kind() == ErrorKind::PermissionDenied));
     }
 }
