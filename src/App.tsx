@@ -35,7 +35,7 @@ export default function App() {
   // Drives waiting on an "Ask first" erase/eject answer, shown one at a time.
   const [pendingDrives, setPendingDrives] = useState<DrivePending[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [preparing, setPreparing] = useState(false);
+  const [preparing, setPreparing] = useState<string | null>(null); // the drive's label
   const preparingRef = useRef(false);
   const [platform, setPlatform] = useState("macos");
 
@@ -76,17 +76,18 @@ export default function App() {
   }
 
   // Ask for the names of a drive import. Reading the dates takes a while on a full card and
-  // the window stays live, so one request runs at a time: a second answer would replace the
-  // form that is already open.
+  // the window stays live, so one request runs at a time, and its answer never replaces a
+  // form that opened in the meantime (a drive or an export arrived) and may hold typed names.
   async function nameCard(uuid: string, label: string) {
     if (preparingRef.current) return;
     preparingRef.current = true;
-    setPreparing(true);
+    setPreparing(label);
     try {
-      setNaming({ kind: "card", uuid, label, dates: await api.prepareIngest(uuid) });
+      const dates = await api.prepareIngest(uuid);
+      setNaming((open) => open ?? { kind: "card", uuid, label, dates });
     } finally {
       preparingRef.current = false;
-      setPreparing(false);
+      setPreparing(null);
     }
   }
 
@@ -116,10 +117,10 @@ export default function App() {
         </button>
       </header>
 
-      {preparing && (
-        <div className="progress-strip">
-          <span>Reading the photo dates…</span>
-          <progress />
+      {preparing !== null && (
+        <div className="progress-strip" role="status">
+          <span>{preparing || "Drive"}: reading the photo dates…</span>
+          <progress aria-label="Reading the photo dates" />
         </div>
       )}
 

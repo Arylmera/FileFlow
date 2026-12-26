@@ -15,7 +15,7 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
   // Detect fills in the ID that decides which rule may erase a drive. The rule must still be
   // at index `i` when the answer comes, so no rule can be removed until then, and an answer
   // after the user left this tab is dropped.
-  const [detecting, setDetecting] = useState(false);
+  const [detecting, setDetecting] = useState<number | null>(null);
   const shown = useRef(true);
   useEffect(() => {
     shown.current = true;
@@ -24,10 +24,10 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
     };
   }, []);
   async function detect(i: number) {
-    setDetecting(true);
+    setDetecting(i);
     const mounted = await api.listMountedCards();
     if (!shown.current) return;
-    setDetecting(false);
+    setDetecting(null);
     const cand = mounted.find((m) => !m.matched && m.uuid);
     if (cand?.uuid) updateCard(i, { uuid: cand.uuid });
     else alert("Connect an unconfigured drive first, then click Detect.");
@@ -61,7 +61,7 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
             </div>
             <button
               className="danger"
-              disabled={detecting}
+              disabled={detecting !== null}
               onClick={(e) => { e.preventDefault(); removeCard(i); }}
             >
               Remove
@@ -86,8 +86,8 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
                   value={card.uuid}
                   onChange={(e) => updateCard(i, { uuid: e.target.value })}
                 />
-                <button disabled={detecting} onClick={() => detect(i)}>
-                  {detecting ? "Detecting…" : "Detect"}
+                <button disabled={detecting !== null} onClick={() => detect(i)}>
+                  {detecting === i ? "Detecting…" : "Detect"}
                 </button>
               </div>
             </Field>

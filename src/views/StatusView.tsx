@@ -79,7 +79,7 @@ export function StatusView({
       <p className={paused ? "badge warn" : "badge ok"}>Watchers {paused ? "paused" : "active"}</p>
 
       <h3>Mounted volumes</h3>
-      {cards === null && <p className="muted">Looking for drives…</p>}
+      {cards === null && <p className="muted" role="status">Looking for drives…</p>}
       {cards?.length === 0 && (
         <div className="empty">
           <p>No volumes detected.</p>
