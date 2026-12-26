@@ -369,8 +369,12 @@ fn a_start_that_ends_after_a_save_says_nothing_about_the_new_rules() {
     h.manage(Mutex::new(WatcherHandles::default()));
     let (give_up, answer) = std::sync::mpsc::channel::<()>();
     let answer = Mutex::new(answer);
-    watchers::start_folders(h, move |_| answer.lock().unwrap().recv_timeout(Duration::from_secs(30)).is_err());
-    std::thread::sleep(Duration::from_millis(500));
+    let (looks, looking) = std::sync::mpsc::channel::<()>();
+    watchers::start_folders(h, move |_| {
+        looks.send(()).unwrap();
+        answer.lock().unwrap().recv_timeout(Duration::from_secs(30)).is_err()
+    });
+    looking.recv_timeout(Duration::from_secs(60)).expect("the start looks at the folder"); // after other tests' turn
 
     // The start still waits for the only folder when a second rule is saved.
     let mut cfg = b.state().snapshot();

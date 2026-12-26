@@ -317,18 +317,24 @@ impl AppState {
         self.undo.lock().unwrap().batches.keys().cloned().collect()
     }
 
-    /// Files the folder watcher must leave alone (an undo put them back). One from an older
+    /// Files that a run of `rule` must leave alone (an undo put them back). One from an older
     /// version counts as put back the way it is now; it is dropped when it is gone, but not when
-    /// its folder is too: a share that is away comes back.
-    pub fn ignored(&self) -> HashMap<PathBuf, Stamp> {
+    /// its folder is too: a share that is away comes back. The run looks at no file of another rule,
+    /// which can be on such a share.
+    pub fn ignored(&self, rule: &FolderRule) -> HashMap<PathBuf, Stamp> {
+        let watch = expand(&rule.watch);
         let known = self.undo.lock().unwrap().ignored.clone();
-        let unknown: Vec<_> = known.iter().filter(|(_, s)| s.is_none()).map(|(p, _)| p.clone()).collect();
+        let unknown = known.iter().filter(|(p, s)| s.is_none() && p.starts_with(&watch));
+        let unknown: Vec<_> = unknown.map(|(p, _)| p.clone()).collect();
         if unknown.is_empty() {
             return known.into_iter().filter_map(|(p, s)| Some((p, s?))).collect();
         }
         let now: Vec<_> = unknown.into_iter().map(|p| (Stamp::of(&p).ok(), p.parent().is_some_and(Path::is_dir), p)).collect();
         let mut u = self.undo.lock().unwrap();
         for (stamp, folder_is_there, path) in now {
+            if u.ignored.get(&path) != Some(&None) {
+                continue; // an undo put it back meanwhile
+            }
             if stamp.is_none() && folder_is_there {
                 u.ignored.remove(&path);
             } else {
@@ -503,6 +509,10 @@ mod tests {
         assert_eq!(stats[0].bytes, 10 * total as u64);
     }
 
+    fn watching(folder: &Path) -> FolderRule {
+        serde_json::from_value(serde_json::json!({ "watch": folder, "kind": "folder" })).unwrap()
+    }
+
     #[test]
     fn undo_store_persists_and_prunes_ignored() {
         let dir = tempfile::tempdir().unwrap();
@@ -516,9 +526,10 @@ mod tests {
 
         let reloaded = AppState::new(Config::default(), cfg_path);
         assert_eq!(reloaded.undo_keys(), vec!["folder:/w".to_string()]);
-        assert_eq!(reloaded.ignored().len(), 2, "persisted, incl. a not-yet-restored path");
+        let anywhere = watching(dir.path());
+        assert_eq!(reloaded.ignored(&anywhere).len(), 2, "persisted, incl. a not-yet-restored path");
         reloaded.add_ignored([]);
-        assert_eq!(reloaded.ignored(), HashMap::from([(kept.clone(), stamp)]), "vanished paths pruned on the next add");
+        assert_eq!(reloaded.ignored(&anywhere), HashMap::from([(kept.clone(), stamp)]), "vanished paths pruned on the next add");
         let batch = reloaded.last_move("folder:/w").unwrap();
         reloaded.finish_undo("folder:/w", batch.clone());
         assert_eq!(reloaded.last_move("folder:/w"), Some(batch), "what is left can be tried again");
@@ -538,7 +549,10 @@ mod tests {
         // The start looks at none of them: they can be on a share that gives no answer.
         assert!(state.undo.lock().unwrap().ignored.values().all(Option::is_none));
         assert_eq!(state.undo.lock().unwrap().ignored.len(), 2);
-        assert_eq!(state.ignored(), HashMap::from([(kept.clone(), Stamp::of(&kept).unwrap())]));
+        // Nor does the run of a rule on another folder.
+        assert!(state.ignored(&watching(&dir.path().join("other"))).is_empty());
+        assert_eq!(state.undo.lock().unwrap().ignored.len(), 2);
+        assert_eq!(state.ignored(&watching(dir.path())), HashMap::from([(kept.clone(), Stamp::of(&kept).unwrap())]));
     }
 
     #[test]
@@ -551,11 +565,11 @@ mod tests {
         let old = serde_json::json!({ "batches": {}, "ignored": [kept] });
         std::fs::write(dir.path().join("undo.json"), old.to_string()).unwrap();
         let (state, _) = AppState::open(dir.path().join("config.toml"));
-        assert!(state.ignored().is_empty());
+        assert!(state.ignored(&watching(&share)).is_empty());
         state.add_ignored([]); // writes the file
         std::fs::rename(&away, &share).unwrap();
         let (state, _) = AppState::open(dir.path().join("config.toml"));
-        assert_eq!(state.ignored().into_keys().collect::<Vec<_>>(), [kept]);
+        assert_eq!(state.ignored(&watching(&share)).into_keys().collect::<Vec<_>>(), [kept]);
     }
 
     fn names(dir: &Path) -> Vec<String> {

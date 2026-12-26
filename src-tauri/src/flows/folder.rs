@@ -13,7 +13,7 @@ use tauri::{AppHandle, Manager, Runtime};
 /// Move the watched folder's contents into its dated destination.
 pub fn run_folder_move(app: &AppHandle<impl Runtime>, rule: &FolderRule) {
     let run = RunTarget::folder(rule);
-    let ignored = app.state::<AppState>().ignored();
+    let ignored = app.state::<AppState>().ignored(rule);
     match folder::run_folder_move(rule, &ignored, |done, total| emit_progress(app, "folder", &run.label, done, total)) {
         Ok(report) => {
             let (moved, failed) = (report.moved.len(), report.failed.len());
