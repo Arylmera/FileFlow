@@ -1,7 +1,7 @@
 //! Cross-platform behaviour: `~` expansion, Windows volume discovery (pure parsing of
 //! PowerShell output), Windows eject/reveal command building, and Windows-safe names.
 //!
-//! Everything here is pure, so these tests run on every platform — the Windows code
+//! All but one test here are pure, so they run on every platform — the Windows code
 //! paths are exercised without needing a Windows host.
 
 use fileflow_core::windows::drive_name;
@@ -82,6 +82,24 @@ fn parses_a_single_volume_object() {
     let vols = parse_win32_volumes(one).unwrap();
     assert_eq!(vols.len(), 1);
     assert_eq!(vols[0].drive_letter.as_deref(), Some("D:"));
+}
+
+/// The real PowerShell, with a made-up drive in the place of the question to the system.
+#[cfg(windows)]
+#[test]
+fn a_drive_label_keeps_its_accents() {
+    use std::os::windows::process::CommandExt;
+    let command = fileflow_core::windows::LIST_VOLUMES_COMMAND;
+    let fake = "[pscustomobject]@{ DriveLetter = 'Q:'; DeviceID = ''; Label = 'CAM' + [char]0xC9 + 'RA ' + [char]0x5199; DriveType = 2 }";
+    let faked = command.replace("Get-CimInstance -ClassName Win32_Volume", fake);
+    assert!(faked.contains(fake) && !faked.contains("CimInstance"));
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &faked])
+        .creation_flags(0x0800_0000) // no window, as in the app
+        .output()
+        .unwrap();
+    let volumes = parse_win32_volumes(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(volumes[0].label.as_deref(), Some("CAM\u{c9}RA \u{5199}"));
 }
 
 #[test]

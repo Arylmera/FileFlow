@@ -58,7 +58,9 @@ pub fn drives_from_bitmask(mask: u32) -> Vec<char> {
 }
 
 /// The PowerShell command whose output [`parse_win32_volumes`] understands.
-pub const LIST_VOLUMES_COMMAND: &str = "Get-CimInstance -ClassName Win32_Volume | Select-Object DriveLetter, DeviceID, Label, DriveType | ConvertTo-Json -Compress";
+/// It asks for UTF-8 first: by default PowerShell writes to a pipe in the old DOS code page,
+/// which damages a label such as "CAMÉRA".
+pub const LIST_VOLUMES_COMMAND: &str = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-CimInstance -ClassName Win32_Volume | Select-Object DriveLetter, DeviceID, Label, DriveType | ConvertTo-Json -Compress";
 
 /// Extract the GUID from a `\\?\Volume{GUID}\` device path.
 fn guid_of(device_id: &str) -> Option<String> {
