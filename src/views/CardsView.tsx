@@ -1,15 +1,37 @@
 // External Drive rules: what to copy off a recognised drive, where it lands,
 // and what happens to the drive afterwards.
+import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import type { CardRule, CleanupPolicy, Config, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
+import type { CardRule, CleanupPolicy, Config, ConfigPatch, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
 import { CsvField, DestField, Field, Group, RegexField } from "../components/fields";
 import { filenameExample, layoutExample } from "../lib/examples";
 
-export function CardsView({ config, patch }: { config: Config; patch: (p: Partial<Config>) => void }) {
+export function CardsView({ config, patch }: { config: Config; patch: (p: ConfigPatch) => void }) {
   const updateCard = (i: number, p: Partial<CardRule>) =>
-    patch({ card: config.card.map((r, j) => (j === i ? { ...r, ...p } : r)) });
+    patch((c) => ({ card: c.card.map((r, j) => (j === i ? { ...r, ...p } : r)) }));
   const removeCard = (i: number) => patch({ card: config.card.filter((_, j) => j !== i) });
   const addCard = () => patch({ card: [...config.card, api.newCard()] });
+
+  // Detect fills in the ID that decides which rule may erase a drive. The rule must still be
+  // at index `i` when the answer comes, so no rule can be removed until then, and an answer
+  // after the user left this tab is dropped.
+  const [detecting, setDetecting] = useState(false);
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  async function detect(i: number) {
+    setDetecting(true);
+    const mounted = await api.listMountedCards();
+    if (!shown.current) return;
+    setDetecting(false);
+    const cand = mounted.find((m) => !m.matched && m.uuid);
+    if (cand?.uuid) updateCard(i, { uuid: cand.uuid });
+    else alert("Connect an unconfigured drive first, then click Detect.");
+  }
 
   return (
     <section>
@@ -37,7 +59,11 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Partia
               <strong>{card.label || "Untitled drive"}</strong>
               {card.dest && <div className="card-sub muted">→ {card.dest}</div>}
             </div>
-            <button className="danger" onClick={(e) => { e.preventDefault(); removeCard(i); }}>
+            <button
+              className="danger"
+              disabled={detecting}
+              onClick={(e) => { e.preventDefault(); removeCard(i); }}
+            >
               Remove
             </button>
           </summary>
@@ -60,15 +86,8 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Partia
                   value={card.uuid}
                   onChange={(e) => updateCard(i, { uuid: e.target.value })}
                 />
-                <button
-                  onClick={async () => {
-                    const mounted = await api.listMountedCards();
-                    const cand = mounted.find((m) => !m.matched && m.uuid);
-                    if (cand?.uuid) updateCard(i, { uuid: cand.uuid });
-                    else alert("Connect an unconfigured drive first, then click Detect.");
-                  }}
-                >
-                  Detect
+                <button disabled={detecting} onClick={() => detect(i)}>
+                  {detecting ? "Detecting…" : "Detect"}
                 </button>
               </div>
             </Field>

@@ -1,9 +1,9 @@
 // The app shell: top bar with tabs and Save, the progress strip, live event
 // subscriptions, and the shared naming modal. Each tab's content lives in views/.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "./api";
-import type { ActivityEntry, CardReady, Config, DrivePending, PhotosReady, Progress } from "./api";
+import type { ActivityEntry, CardReady, Config, ConfigPatch, DrivePending, PhotosReady, Progress } from "./api";
 import { DriveDoneForm } from "./components/DriveDoneForm";
 import { NamingForm, type NamingReq } from "./components/NamingForm";
 import { ActivityView } from "./views/ActivityView";
@@ -35,6 +35,8 @@ export default function App() {
   // Drives waiting on an "Ask first" erase/eject answer, shown one at a time.
   const [pendingDrives, setPendingDrives] = useState<DrivePending[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const preparingRef = useRef(false);
   const [platform, setPlatform] = useState("macos");
 
   useEffect(() => {
@@ -73,8 +75,23 @@ export default function App() {
     }
   }
 
-  const patchConfig = (patch: Partial<Config>) => {
-    setConfig((c) => ({ ...c, ...patch }));
+  // Ask for the names of a drive import. Reading the dates takes a while on a full card and
+  // the window stays live, so one request runs at a time: a second answer would replace the
+  // form that is already open.
+  async function nameCard(uuid: string, label: string) {
+    if (preparingRef.current) return;
+    preparingRef.current = true;
+    setPreparing(true);
+    try {
+      setNaming({ kind: "card", uuid, label, dates: await api.prepareIngest(uuid) });
+    } finally {
+      preparingRef.current = false;
+      setPreparing(false);
+    }
+  }
+
+  const patchConfig = (patch: ConfigPatch) => {
+    setConfig((c) => ({ ...c, ...(typeof patch === "function" ? patch(c) : patch) }));
     setDirty(true);
   };
 
@@ -94,6 +111,13 @@ export default function App() {
         </button>
       </header>
 
+      {preparing && (
+        <div className="progress-strip">
+          <span>Reading the photo dates…</span>
+          <progress />
+        </div>
+      )}
+
       {progress && (
         <div className="progress-strip">
           <span>
@@ -105,12 +129,17 @@ export default function App() {
 
       <main>
         {tab === "flow" && (
-          <FlowView config={config} dirty={dirty} onNeedNames={setNaming} onNavigate={setTab} />
+          <FlowView
+            config={config}
+            dirty={dirty}
+            onNameCard={nameCard}
+            onNavigate={setTab}
+          />
         )}
         {tab === "status" && (
           <StatusView
             config={config}
-            onNeedNames={setNaming}
+            onNameCard={nameCard}
             onImported={() => api.getActivity(100).then(setActivity)}
           />
         )}
@@ -126,6 +155,7 @@ export default function App() {
 
       {naming && (
         <NamingForm
+          key={naming.kind === "card" ? naming.uuid : naming.index}
           req={naming}
           mode={
             naming.kind === "card"

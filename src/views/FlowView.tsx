@@ -6,7 +6,6 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
 import type { Config } from "../api";
-import type { NamingReq } from "../components/NamingForm";
 import { FlowGraph } from "../components/FlowGraph";
 import { fmtBytes, fmtCount, fmtDuration, relTime } from "../lib/util";
 
@@ -109,12 +108,12 @@ function buildLanes(config: Config, runs: api.RunRecord[]): Lane[] {
 export function FlowView({
   config,
   dirty,
-  onNeedNames,
+  onNameCard,
   onNavigate,
 }: {
   config: Config;
   dirty: boolean; // unsaved edits: lane indices may not match the saved rules the backend runs
-  onNeedNames: (r: NamingReq) => void;
+  onNameCard: (uuid: string, label: string) => Promise<void>;
   onNavigate: (t: "cards" | "folders") => void;
 }) {
   const [runs, setRuns] = useState<api.RunRecord[]>([]);
@@ -142,8 +141,7 @@ export function FlowView({
     try {
       if (l.kind === "drive" && l.cardUuid) {
         if (l.promptName) {
-          const dates = await api.prepareIngest(l.cardUuid);
-          onNeedNames({ kind: "card", uuid: l.cardUuid, label: l.label, dates });
+          await onNameCard(l.cardUuid, l.label);
         } else {
           await api.runIngestNow(l.cardUuid, {});
         }

@@ -1,24 +1,26 @@
 // Devices: watcher status, mounted volumes, and manual import/eject actions.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
 import type { Config, MountedCard } from "../api";
-import type { NamingReq } from "../components/NamingForm";
 
 export function StatusView({
   config,
-  onNeedNames,
+  onNameCard,
   onImported,
 }: {
   config: Config;
-  onNeedNames: (r: NamingReq) => void;
+  onNameCard: (uuid: string, label: string) => Promise<void>;
   onImported: () => void;
 }) {
-  const [cards, setCards] = useState<MountedCard[]>([]);
+  const [cards, setCards] = useState<MountedCard[] | null>(null); // null: not read yet
+  const lastRefresh = useRef(0);
   const [paused, setPaused] = useState(false);
 
   const refresh = () => {
-    api.listMountedCards().then(setCards);
+    // Two refreshes can answer out of order; only the last one counts.
+    const id = ++lastRefresh.current;
+    api.listMountedCards().then((c) => id === lastRefresh.current && setCards(c));
     api.getPaused().then(setPaused);
   };
   useEffect(() => {
@@ -33,8 +35,7 @@ export function StatusView({
     const rule = config.card.find((c) => c.uuid.toLowerCase() === uuid.toLowerCase());
     try {
       if (rule?.prompt_name) {
-        const dates = await api.prepareIngest(uuid);
-        onNeedNames({ kind: "card", uuid, label: rule.label, dates });
+        await onNameCard(uuid, rule.label);
       } else {
         await api.runIngestNow(uuid, {});
         onImported();
@@ -78,14 +79,15 @@ export function StatusView({
       <p className={paused ? "badge warn" : "badge ok"}>Watchers {paused ? "paused" : "active"}</p>
 
       <h3>Mounted volumes</h3>
-      {cards.length === 0 && (
+      {cards === null && <p className="muted">Looking for drives…</p>}
+      {cards?.length === 0 && (
         <div className="empty">
           <p>No volumes detected.</p>
           <p className="hint">Connect a drive, or add a rule under External Drive.</p>
         </div>
       )}
       <ul className="list">
-        {cards.map((c) => (
+        {cards?.map((c) => (
           <li key={c.path} className="row spread">
             <span>
               {c.label}{" "}

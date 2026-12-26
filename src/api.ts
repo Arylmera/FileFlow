@@ -86,6 +86,9 @@ export interface Config {
   app: AppSettings;
 }
 
+/** Changed fields, or a function of the current config for an answer that arrives late. */
+export type ConfigPatch = Partial<Config> | ((current: Config) => Partial<Config>);
+
 export interface DateGroup {
   date: string;
   year: string;

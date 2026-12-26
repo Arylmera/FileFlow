@@ -144,8 +144,9 @@ mod imp {
     /// Every mounted volume with its UUID, from *one* query: [`list_volumes`] starts a
     /// PowerShell (about 0.4 s) and already answers for all of them.
     pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+        let mounted = mounted_volumes(); // first: a drive that arrives now must not show without its UUID
         let volumes = list_volumes();
-        mounted_volumes().into_iter().map(|p| (p.clone(), uuid_in(&volumes, &p))).collect()
+        mounted.into_iter().map(|p| (p.clone(), uuid_in(&volumes, &p))).collect()
     }
 
     fn uuid_in(volumes: &[WinVolume], path: &Path) -> Option<String> {
