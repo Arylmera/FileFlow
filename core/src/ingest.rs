@@ -205,6 +205,38 @@ fn ext_in(p: &Path, set: &[&str]) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| set.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
+/// A file to copy off the card, with everything that has to be read from the card to
+/// decide where it goes.
+struct Source {
+    path: PathBuf,
+    cap: layout::Capture,
+    /// The file whose extension picks the route: a paired JPEG goes where its RAW goes.
+    route_by: PathBuf,
+}
+
+/// Scan the card and read each file's capture data. This is the slow part of planning
+/// (it opens every file), so an import does it once and plans both copies from it.
+fn read_sources(rule: &CardRule, volume_root: &Path) -> Vec<Source> {
+    let files = scan_files(rule, volume_root);
+    // RAW twin of each JPEG, keyed by path-without-extension (same folder, same stem).
+    let raws: HashMap<PathBuf, &PathBuf> = if rule.raw_jpeg == RawJpeg::Independent {
+        HashMap::new()
+    } else {
+        files.iter().filter(|f| ext_in(f, RAW_EXTS)).map(|f| (f.with_extension(""), f)).collect()
+    };
+    let mut out = Vec::new();
+    for f in &files {
+        let raw_twin = ext_in(f, JPEG_EXTS).then(|| raws.get(&f.with_extension(""))).flatten();
+        if rule.raw_jpeg == RawJpeg::SkipJpeg && raw_twin.is_some() {
+            continue; // the RAW carries the shot; this JPEG stays on the drive
+        }
+        let Some(cap) = layout::capture_of(f) else { continue };
+        let route_by = raw_twin.map_or(f, |raw| *raw).clone();
+        out.push(Source { path: f.clone(), cap, route_by });
+    }
+    out
+}
+
 /// Compute the copy plan. `names` maps `YYYY-MM-DD` → folder name; missing = empty.
 ///
 /// Pure (no disk writes): routing (`rule.routes`) picks each file's destination root +
@@ -223,30 +255,47 @@ pub fn plan_ingest(
     names: &BTreeMap<String, String>,
     dest_root: &Path,
 ) -> Vec<PlannedCopy> {
-    let files = scan_files(rule, volume_root);
-    // RAW twin of each JPEG, keyed by path-without-extension (same folder, same stem).
-    let raws: HashMap<PathBuf, &PathBuf> = if rule.raw_jpeg == RawJpeg::Independent {
-        HashMap::new()
-    } else {
-        files.iter().filter(|f| ext_in(f, RAW_EXTS)).map(|f| (f.with_extension(""), f)).collect()
-    };
-    let twin = |f: &Path| ext_in(f, JPEG_EXTS).then(|| raws.get(&f.with_extension("")).copied()).flatten();
+    plan_sources(rule, &read_sources(rule, volume_root), names, dest_root)
+}
 
+/// [`plan_ingest`], plus the plan for the rule's backup copy (empty when it has none):
+/// the same files and folder structure under `backup_dest`. Route *destinations* are
+/// ignored there (everything mirrors into the one backup root) but route layouts still
+/// apply, so the backup tree matches the primary.
+pub fn plan_with_backup(
+    rule: &CardRule,
+    volume_root: &Path,
+    names: &BTreeMap<String, String>,
+    dest_root: &Path,
+) -> (Vec<PlannedCopy>, Vec<PlannedCopy>) {
+    let sources = read_sources(rule, volume_root);
+    let plan = plan_sources(rule, &sources, names, dest_root);
+    let backup_root = rule.backup_dest.trim();
+    if backup_root.is_empty() {
+        return (plan, Vec::new());
+    }
+    let mut mirror = rule.clone();
+    for r in &mut mirror.routes {
+        r.dest.clear();
+    }
+    (plan, plan_sources(&mirror, &sources, names, &expand(backup_root)))
+}
+
+fn plan_sources(
+    rule: &CardRule,
+    sources: &[Source],
+    names: &BTreeMap<String, String>,
+    dest_root: &Path,
+) -> Vec<PlannedCopy> {
     let mut plan = Vec::new();
     let mut seq: BTreeMap<PathBuf, usize> = BTreeMap::new(); // dest_dir -> last seq used
     let mut pair_seq: HashMap<(PathBuf, PathBuf), usize> = HashMap::new(); // (dest_dir, stem) -> seq
-    for src in files.iter().cloned() {
-        let raw_twin = twin(&src);
-        if rule.raw_jpeg == RawJpeg::SkipJpeg && raw_twin.is_some() {
-            continue; // the RAW carries the shot; this JPEG stays on the drive
-        }
-        let Some(cap) = layout::capture_of(&src) else { continue };
+    for s in sources {
+        let (src, cap) = (&s.path, &s.cap);
         let name = names.get(&cap.date).cloned().unwrap_or_default();
 
         // First matching route overrides dest root + layout; else the rule's own.
-        // A paired JPEG routes as its RAW does, so the two never get split up.
-        let route_by = raw_twin.map(PathBuf::as_path).unwrap_or(&src);
-        let route = rule.routes.iter().find(|r| ext_matches(route_by, &r.extensions));
+        let route = rule.routes.iter().find(|r| ext_matches(&s.route_by, &r.extensions));
         let root = match route {
             Some(r) if !r.dest.is_empty() => expand(&r.dest),
             _ => dest_root.to_path_buf(),
@@ -256,7 +305,7 @@ pub fn plan_ingest(
             _ => rule.layout.as_str(),
         };
 
-        let folder = layout::render_cap(lay, &cap, &name);
+        let folder = layout::render_cap(lay, cap, &name);
         let dest_dir = root.join(&folder);
 
         let Some(orig) = src.file_name() else { continue };
@@ -275,28 +324,12 @@ pub fn plan_ingest(
             };
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
             let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            PathBuf::from(layout::render_filename_cap(&rule.rename, &cap, &name, n, ext, stem))
+            PathBuf::from(layout::render_filename_cap(&rule.rename, cap, &name, n, ext, stem))
         };
         let dest_path = dest_dir.join(&file_name);
-        plan.push(PlannedCopy { src, root, folder, dest_dir, dest_path });
+        plan.push(PlannedCopy { src: src.clone(), root, folder, dest_dir, dest_path });
     }
     plan
-}
-
-/// The plan for a rule's backup copy: the same files and folder structure under
-/// `backup_root`. Route *destinations* are ignored (everything mirrors into the one
-/// backup root) but route layouts still apply, so the backup tree matches the primary.
-pub fn plan_backup(
-    rule: &CardRule,
-    volume_root: &Path,
-    names: &BTreeMap<String, String>,
-    backup_root: &Path,
-) -> Vec<PlannedCopy> {
-    let mut mirror = rule.clone();
-    for r in &mut mirror.routes {
-        r.dest.clear();
-    }
-    plan_ingest(&mirror, volume_root, names, backup_root)
 }
 
 /// Refuse a plan whose new bytes don't fit at their destination. Files already present

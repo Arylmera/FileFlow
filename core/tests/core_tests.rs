@@ -749,7 +749,8 @@ fn backup_plan_mirrors_into_one_root() {
     write_file(&card.path().join("DCIM/a.arw"), b"a", DAY_A);
     let mut r = rule(&["DCIM"], out.path().to_str().unwrap(), &[]);
     r.routes = vec![Route { extensions: vec!["arw".into()], dest: "/elsewhere".into(), layout: "RAW/{date}".into() }];
-    let plan = fileflow_core::ingest::plan_backup(&r, card.path(), &BTreeMap::new(), backup.path());
+    r.backup_dest = backup.path().to_str().unwrap().into();
+    let (_, plan) = fileflow_core::ingest::plan_with_backup(&r, card.path(), &BTreeMap::new(), out.path());
     assert_eq!(plan[0].dest_path, backup.path().join("RAW").join(day_of(DAY_A)).join("a.arw"));
     fileflow_core::ingest::check_space(&plan).unwrap();
 }

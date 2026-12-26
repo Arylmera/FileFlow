@@ -110,11 +110,7 @@ pub fn run_card_ingest(
     dest: &Path,
 ) {
     let run = RunTarget::card(rule);
-    let plan = ingest::plan_ingest(rule, volume_root, names, dest);
-    let backup_plan = match rule.backup_dest.trim() {
-        "" => Vec::new(),
-        b => ingest::plan_backup(rule, volume_root, names, &ingest::expand(b)),
-    };
+    let (plan, backup_plan) = ingest::plan_with_backup(rule, volume_root, names, dest);
     // Nothing is copied unless everything fits — a half-copied card is worse than none.
     if let Err(e) = ingest::check_space(&[plan.as_slice(), backup_plan.as_slice()].concat()) {
         notify(app, true, &format!("FileFlow — {}", rule.label), &e.to_string());
