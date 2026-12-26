@@ -4,6 +4,8 @@
 // The raw run history list lives behind the History tab, monthly totals behind Stats.
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+// Not window.confirm: the dialog plugin replaces that one by a call that always fails.
+import { confirm } from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
 import type { Config } from "../api";
 import { FlowGraph } from "../components/FlowGraph";
@@ -151,8 +153,9 @@ export function FlowView({
   }
 
   async function undoLane(l: Lane) {
-    if (!confirm(`Put the files from “${l.label}”'s last move back in ${l.source}?`)) return;
     try {
+      const question = `Put the files from “${l.label}”'s last move back in ${l.source}?`;
+      if (!(await confirm(question, { title: "FileFlow", okLabel: "Undo the move", cancelLabel: "Cancel" }))) return;
       alert(await api.undoLast(l.key));
     } catch (e) {
       alert(String(e));

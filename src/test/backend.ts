@@ -11,6 +11,9 @@ type Answer = (args: Args) => unknown;
 export let calls: { cmd: string; args: Args }[] = [];
 let answers: Record<string, Answer> = {};
 
+/** What the app said in a message box. */
+export const alerts = () => callsOf("plugin:dialog|message").map((a) => a.message);
+
 /** The calls of one command. */
 export const callsOf = (cmd: string) => calls.filter((c) => c.cmd === cmd).map((c) => c.args);
 
@@ -44,6 +47,13 @@ export function resetBackend() {
     { shouldMockEvents: true },
   );
 }
+
+/** The user's answer to the next questions: the first button, or Cancel. */
+export const answerQuestions = (yes: boolean) =>
+  answer("plugin:dialog|message", (a: Args) => {
+    const labels = (a.buttons as { OkCancelCustom: [string, string] } | undefined)?.OkCancelCustom;
+    return labels?.[yes ? 0 : 1];
+  });
 
 /** Send an event as the Rust side does, and let React draw the result. */
 export const send = (event: string, payload: unknown) => act(() => emit(event, payload));

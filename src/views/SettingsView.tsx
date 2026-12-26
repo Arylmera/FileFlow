@@ -1,7 +1,7 @@
 // App-wide preferences: appearance, launch/tray behavior, and troubleshooting.
 import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
 import type { Config, NotifyLevel } from "../api";
 import { Field, Group } from "../components/fields";
@@ -203,7 +203,8 @@ export function SettingsView({
                 if (typeof path !== "string") return;
                 const loaded = await api.importConfig(path);
                 const n = loaded.card.length + loaded.folder.length;
-                if (!confirm(`Replace your current rules and settings with the ${n} rule(s) in this file?`)) return;
+                const question = `Replace your current rules and settings with the ${n} rule(s) in this file?`;
+                if (!(await confirm(question, { title: "FileFlow", okLabel: "Replace", cancelLabel: "Cancel" }))) return;
                 patch(loaded);
               } catch (e) {
                 alert(`Couldn't load that file: ${e}`);

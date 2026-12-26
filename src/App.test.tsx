@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import App from "./App";
-import { answer, callsOf, card, config, folder, later, send } from "./test/backend";
+import { answer, answerQuestions, callsOf, card, config, folder, later, send } from "./test/backend";
 
 const open = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
@@ -47,4 +47,53 @@ test("a finished drive asks before it erases, and Escape keeps the files", async
   fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(callsOf("finish_drive")).toEqual([{ uuid: "CARD-1", erase: false, eject: false }]);
+});
+
+test("undo asks first, and only a yes moves the files back", async () => {
+  await start();
+  answer("undo_keys", ["folder:/in"]);
+  answer("undo_last", "undo: put back 1 file(s), 0 could not be");
+  await send("run", {});
+  fireEvent.click(await screen.findByRole("button", { name: /^Sorter:/ }));
+  const undo = await screen.findByRole("button", { name: "Undo last move" });
+
+  answerQuestions(false);
+  fireEvent.click(undo);
+  await waitFor(() => expect(callsOf("plugin:dialog|message")).toHaveLength(1));
+  expect(callsOf("undo_last")).toEqual([]);
+
+  answerQuestions(true);
+  fireEvent.click(undo);
+  await waitFor(() => expect(callsOf("undo_last")).toEqual([{ ruleKey: "folder:/in" }]));
+});
+
+test("importing rules asks before it replaces the current ones", async () => {
+  await start();
+  open("Settings");
+  answer("plugin:dialog|open", "/backup.toml");
+  answer("import_config", config({ folder: [folder({ label: "From the file" })] }));
+
+  answerQuestions(false);
+  open("Import rules…");
+  await waitFor(() => expect(callsOf("plugin:dialog|message")).toHaveLength(1));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "✓ Saved" }).disabled).toBe(true);
+
+  answerQuestions(true);
+  open("Import rules…");
+  await screen.findByRole("button", { name: "Save changes" });
+  open("Folders");
+  expect(screen.getByDisplayValue("From the file")).toBeTruthy();
+});
+
+test("every question goes through the dialog plugin's own confirm", () => {
+  const sources = import.meta.glob<string>(["./**/*.tsx", "!./**/*.test.tsx"], {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  });
+  const asking = Object.entries(sources).filter(([, s]) => /(await|!|\() *(window\.)?confirm\(/.test(s));
+  expect(asking.length).toBeGreaterThan(0);
+  for (const [file, source] of asking) {
+    expect(source, file).toMatch(/import \{[^}]*\bconfirm\b[^}]*\} from "@tauri-apps\/plugin-dialog"/);
+  }
 });
