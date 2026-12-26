@@ -37,6 +37,7 @@ export function DriveDoneForm({ req, onClose }: { req: DrivePending; onClose: ()
   return (
     <Modal titleId="drive-done-title" onClose={keep}>
       <h2 id="drive-done-title">{name} is imported</h2>
+      {req.problem && <p className="form-problem" role="alert">{req.problem}</p>}
       <p className="subtitle">
         {files} copied and verified at the destination.{" "}
         {both

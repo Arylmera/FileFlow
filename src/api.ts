@@ -159,6 +159,7 @@ export interface DrivePending {
   files: number; // what an erase would remove
   ask_erase: boolean;
   ask_eject: boolean;
+  problem: string; // why the question is asked again; blank the first time
 }
 
 export interface Progress {

@@ -7,7 +7,7 @@ use crate::schedule::auto_allowed;
 use crate::state::{AppState, PendingDrive};
 use crate::volume;
 use fileflow_core::config::{CardRule, CleanupPolicy, EjectPolicy};
-use fileflow_core::ingest::{self, DateGroup};
+use fileflow_core::ingest::{self, DateGroup, FailedCopy, IngestReport};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -26,13 +26,16 @@ pub fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
     let Some(uuid) = volume::volume_uuid(volume_root) else {
         return;
     };
-    let Some(rule) = app.state::<AppState>().snapshot().card(&uuid).cloned() else {
+    let rule = || app.state::<AppState>().snapshot().card(&uuid).cloned();
+    if rule().is_none() {
         return; // unknown volume — ignore silently
-    };
+    }
+    let running = Running::wait(app, run_key(&uuid));
+    // Only now: during the wait the rule or the drive at that place may have changed.
+    let Some(rule) = rule().filter(|_| volume::is_volume(volume_root, &uuid)) else { return };
     if !auto_allowed(app) {
         return;
     }
-    let running = Running::wait(app, run_key(&uuid));
 
     // Pre-flight the destination before reading anything off the card.
     let dest = match ingest::resolve_dest(&rule, volume_root) {
@@ -160,24 +163,13 @@ pub fn run_card_ingest<R: Runtime>(
     let ask_eject = rule.eject == EjectPolicy::Ask;
     if ask_erase || ask_eject {
         // Park the verified import and ask; `finish_drive` acts on the answer.
-        let pending = DrivePending {
-            uuid: rule.uuid.clone(),
-            label: rule.label.clone(),
-            files: report.deletable_sources().count(),
-            ask_erase,
-            ask_eject,
-        };
-        app.state::<AppState>().pending.lock().unwrap().insert(
-            rule.uuid.to_lowercase(),
-            PendingDrive { rule: rule.clone(), volume_root: volume_root.to_path_buf(), report },
-        );
-        let _ = app.emit("drive-pending", pending);
-        crate::show_main(app);
+        let pending = PendingDrive { rule: rule.clone(), volume_root: volume_root.to_path_buf(), report };
+        ask(app, pending, ask_erase, String::new());
         return;
     }
 
     if rule.eject == EjectPolicy::Always {
-        eject_drive(app, volume_root);
+        let _ = eject_drive(app, volume_root); // it told the user already
     }
 }
 
@@ -189,6 +181,22 @@ struct DrivePending {
     files: usize, // sources an erase would remove (copied + already present)
     ask_erase: bool,
     ask_eject: bool,
+    problem: String, // why the question is asked again; blank the first time
+}
+
+/// Park a verified import and ask the user what to do with the drive.
+fn ask(app: &AppHandle<impl Runtime>, p: PendingDrive, ask_erase: bool, problem: String) {
+    let question = DrivePending {
+        uuid: p.rule.uuid.clone(),
+        label: p.rule.label.clone(),
+        files: p.report.deletable_sources().count(),
+        ask_erase,
+        ask_eject: p.rule.eject == EjectPolicy::Ask,
+        problem,
+    };
+    app.state::<AppState>().pending.lock().unwrap().insert(p.rule.uuid.to_lowercase(), p);
+    let _ = app.emit("drive-pending", question);
+    crate::show_main(app);
 }
 
 /// Apply the user's answer to a pending drive. Validates synchronously (so the UI can
@@ -210,7 +218,7 @@ pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, ejec
     let (erase, eject) = answers;
     // Only an answer that can be carried out uses up the question: after an error the user
     // can connect the drive and answer again.
-    if (erase || eject) && !volume::volume_uuid(&volume_root).is_some_and(|u| u.eq_ignore_ascii_case(uuid)) {
+    if (erase || eject) && !volume::is_volume(&volume_root, uuid) {
         return Err("The drive is no longer connected, so nothing was erased or ejected.".into());
     }
     let running = if erase || eject { Some(Running::now(app, run_key(uuid))?) } else { None };
@@ -222,14 +230,38 @@ pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, ejec
     let app = app.clone();
     std::thread::spawn(move || {
         let _running = running;
-        if erase {
-            erase_drive(&app, &p.report);
-        }
-        if eject {
-            eject_drive(&app, &p.volume_root);
-        }
+        act_on_drive(&app, p, erase, eject);
     });
     Ok(())
+}
+
+/// Erase and/or eject a drive as the user answered. When that fails, ask again: the answer was
+/// not carried out. A drive that could not be erased is not ejected, so it can be tried again.
+pub fn act_on_drive(app: &AppHandle<impl Runtime>, mut p: PendingDrive, erase: bool, eject: bool) {
+    if erase {
+        let kept = erase_drive(app, &p.report);
+        // A file that changed since its copy stays for good; asking again would not help.
+        let again = |f: &&FailedCopy| f.src.exists() && p.report.stamps.get(&f.src).is_some_and(|s| s.matches(&f.src));
+        let again: Vec<_> = kept.iter().filter(again).collect();
+        if let Some(first) = again.first() {
+            let problem = format!("{} file(s) could not be erased: {}", again.len(), first.error);
+            let left = |src: &PathBuf| again.iter().any(|f| f.src == *src);
+            p.report.copied.retain(left);
+            p.report.skipped.retain(left);
+            ask(app, p, true, problem);
+            return;
+        }
+        p.report.copied.clear();
+        p.report.skipped.clear();
+    }
+    if eject {
+        if let Err(e) = eject_drive(app, &p.volume_root) {
+            if p.rule.eject == EjectPolicy::Ask {
+                let ask_erase = p.rule.cleanup == CleanupPolicy::Ask && p.report.deletable_sources().next().is_some();
+                ask(app, p, ask_erase, e);
+            }
+        }
+    }
 }
 
 /// What to actually do with a pending drive: the user's answer only counts where the rule
@@ -246,27 +278,35 @@ fn effective_answers(rule: &CardRule, erase: bool, eject: bool) -> (bool, bool) 
 }
 
 /// Delete an import's verified sources from the drive (`ingest::cleanup` re-checks the
-/// all-or-nothing gate itself) and log the outcome.
-fn erase_drive(app: &AppHandle<impl Runtime>, report: &ingest::IngestReport) {
+/// all-or-nothing gate itself) and log the outcome. Returns the files that are still there.
+fn erase_drive(app: &AppHandle<impl Runtime>, report: &IngestReport) -> Vec<FailedCopy> {
     match ingest::cleanup(report) {
         Ok(c) => {
             emit_activity(app, "drive", &format!("erased {} file(s) from the drive", c.deleted.len()));
             if !c.failed.is_empty() {
                 emit_activity(app, "drive", &format!("{} file(s) could not be erased from the drive", c.failed.len()));
             }
+            c.failed
         }
-        Err(e) => emit_activity(app, "drive", &format!("erase skipped: {e}")),
+        Err(e) => {
+            emit_activity(app, "drive", &format!("erase skipped: {e}"));
+            Vec::new()
+        }
     }
 }
 
-fn eject_drive(app: &AppHandle<impl Runtime>, volume_root: &Path) {
+fn eject_drive(app: &AppHandle<impl Runtime>, volume_root: &Path) -> Result<(), String> {
     match ingest::eject(volume_root, EjectPolicy::Always) {
         Ok(_) => {
             emit_activity(app, "drive", "drive ejected");
             let name = volume_root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             notify(app, false, "FileFlow — safe to remove", &format!("{name} is ejected — you can unplug it."));
+            Ok(())
         }
-        Err(e) => notify(app, true, "FileFlow — eject failed", &e.to_string()),
+        Err(e) => {
+            notify(app, true, "FileFlow — eject failed", &e.to_string());
+            Err(e.to_string())
+        }
     }
 }
 

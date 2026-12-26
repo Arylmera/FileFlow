@@ -26,6 +26,10 @@ const TAB_LABELS: Record<Tab, string> = {
   settings: "Settings",
 };
 
+let forms = 0;
+/** A React key for a form, so that the next one never starts with the state of the last. */
+const nextForm = () => ++forms;
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("flow");
   const [config, setConfig] = useState<Config>(api.emptyConfig);
@@ -33,7 +37,7 @@ export default function App() {
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [naming, setNaming] = useState<NamingReq | null>(null);
   // Drives waiting on an "Ask first" erase/eject answer, shown one at a time.
-  const [pendingDrives, setPendingDrives] = useState<DrivePending[]>([]);
+  const [pendingDrives, setPendingDrives] = useState<(DrivePending & { id: number })[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [preparing, setPreparing] = useState<string | null>(null); // the drive's label
   const preparingRef = useRef(false);
@@ -57,7 +61,8 @@ export default function App() {
         setNaming({ kind: "photos", index: e.payload.index, label: "Import to Photos", dates: e.payload.dates }),
       ),
       listen<DrivePending>("drive-pending", (e) =>
-        setPendingDrives((q) => [...q.filter((d) => d.uuid !== e.payload.uuid), e.payload]),
+        // A repeated question is a new object, and so a new form: the old one is answered.
+        setPendingDrives((q) => [...q.filter((d) => d.uuid !== e.payload.uuid), { ...e.payload, id: nextForm() }]),
       ),
     ];
     return () => {
@@ -175,9 +180,9 @@ export default function App() {
 
       {!naming && pendingDrives[0] && (
         <DriveDoneForm
-          key={pendingDrives[0].uuid}
+          key={pendingDrives[0].id}
           req={pendingDrives[0]}
-          onClose={() => setPendingDrives((q) => q.slice(1))}
+          onClose={() => setPendingDrives((q) => q.filter((d) => d.id !== pendingDrives[0].id))}
         />
       )}
     </div>

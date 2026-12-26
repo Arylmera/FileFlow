@@ -180,3 +180,8 @@ mod imp {
         Vec::new()
     }
 }
+
+/// Is the volume at `path` the drive with this ID? The drives at one path can change.
+pub fn is_volume(path: &std::path::Path, uuid: &str) -> bool {
+    volume_uuid(path).is_some_and(|u| u.eq_ignore_ascii_case(uuid))
+}

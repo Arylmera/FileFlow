@@ -1063,3 +1063,7 @@ details.card-edit[open] > .card-head::before {
 .stats-table .warnN {
   color: var(--warn);
 }
+
+.form-problem {
+  color: var(--warn);
+}

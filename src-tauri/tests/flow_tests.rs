@@ -5,7 +5,7 @@
 //! (they look at the computer's real drives), and every drive rule keeps `eject = "never"`
 //! or `"ask"`.
 
-use fileflow_lib::flows::drive::{finish_drive, run_card_ingest, run_key};
+use fileflow_lib::flows::drive::{act_on_drive, finish_drive, run_card_ingest, run_key};
 use fileflow_lib::flows::folder::undo_last;
 use fileflow_lib::flows::photos::import_files;
 use fileflow_lib::flows::{run_now, start_folder_rule};
@@ -220,7 +220,7 @@ fn ask_first_waits_for_an_answer_and_keeps_the_files() {
     b.ingest(&rule);
     assert_eq!(
         b.events("drive-pending"),
-        vec![json!({ "uuid": "CARD-1", "label": "Sony", "files": 1, "ask_erase": true, "ask_eject": true })]
+        vec![json!({ "uuid": "CARD-1", "label": "Sony", "files": 1, "ask_erase": true, "ask_eject": true, "problem": "" })]
     );
     assert!(b.path("card/DCIM/a.arw").is_file());
 
@@ -447,4 +447,59 @@ fn two_rules_on_one_folder_take_turns_and_undo_their_own_move() {
     assert!(b.path("in/a.jpg").is_file());
     assert!(b.path("text/b.txt").is_file() && !b.path("in/b.txt").exists());
     assert_eq!(b.state().undo_keys(), [key(1)]);
+}
+
+/// Make a file impossible to delete until the returned guard is dropped.
+#[cfg(windows)]
+fn lock(file: &Path) -> impl Drop {
+    use std::os::windows::fs::OpenOptionsExt;
+    struct Lock(Option<std::fs::File>);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            self.0.take();
+        }
+    }
+    Lock(Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap()))
+}
+
+#[cfg(unix)]
+fn lock(file: &Path) -> impl Drop {
+    use std::os::unix::fs::PermissionsExt;
+    struct Lock(PathBuf);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let dir = file.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    Lock(dir)
+}
+
+#[test]
+fn an_erase_that_fails_is_asked_again() {
+    let b = Bench::new(|_| json!({}));
+    put(&b.path("card/DCIM/a.arw"), b"raw");
+    std::fs::create_dir(b.path("card/DCIM/locked")).unwrap();
+    put(&b.path("card/DCIM/locked/b.arw"), b"raw");
+    let rule = card_rule(b.dir.path(), json!({ "cleanup": "ask", "sources": ["DCIM", "DCIM/locked"] }));
+    b.ingest(&rule);
+    let h = b.app.handle();
+    let answer = || {
+        let pending = b.state().pending.lock().unwrap().remove("card-1").expect("the question stands");
+        act_on_drive(h, pending, true, false);
+    };
+
+    let locked = lock(&b.path("card/DCIM/locked/b.arw"));
+    answer();
+    assert!(!b.path("card/DCIM/a.arw").exists() && b.path("card/DCIM/locked/b.arw").is_file());
+    let again = b.events("drive-pending").pop().unwrap();
+    assert_eq!((&again["files"], &again["ask_erase"]), (&json!(1), &json!(true)));
+    assert!(again["problem"].as_str().unwrap().starts_with("1 file(s) could not be erased: "), "{again}");
+
+    drop(locked);
+    answer();
+    assert!(!b.path("card/DCIM/locked/b.arw").exists());
+    assert!(b.state().pending.lock().unwrap().is_empty());
+    assert_eq!(b.events("drive-pending").len(), 2, "all is done: no third question");
 }

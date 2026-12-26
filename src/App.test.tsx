@@ -42,7 +42,7 @@ test("a drive asks for the names, and a late answer never replaces the open form
 
 test("a finished drive asks before it erases, and Escape keeps the files", async () => {
   await start();
-  await send("drive-pending", { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false });
+  await send("drive-pending", { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false, problem: "" });
   expect(screen.getByRole("dialog", { name: "Sony is imported" })).toBeTruthy();
   fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -100,7 +100,7 @@ test("every question goes through the dialog plugin's own confirm", () => {
 
 test("an answer that fails keeps the question open, and keeping the files always closes it", async () => {
   await start();
-  await send("drive-pending", { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false });
+  await send("drive-pending", { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false, problem: "" });
   answer("finish_drive", () => Promise.reject("The drive is no longer connected"));
   open("Erase 2 files");
   await waitFor(() => expect(alerts()).toEqual(["The drive is no longer connected"]));
@@ -122,4 +122,16 @@ test("two rules on one folder have their own history and undo", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /^Second:/ }));
   await screen.findByText(/5 files moved/);
   expect(screen.getByRole("button", { name: "Undo last move" })).toBeTruthy();
+});
+
+test("a question that comes back is a fresh form with the reason", async () => {
+  await start();
+  const ask = { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false, problem: "" };
+  await send("drive-pending", ask);
+  // The new question can arrive before the answer to the first one is confirmed.
+  answer("finish_drive", () => send("drive-pending", { ...ask, files: 1, problem: "1 file(s) could not be erased" }));
+  open("Erase 2 files");
+  const again = await screen.findByRole<HTMLButtonElement>("button", { name: "Erase 1 file" });
+  await waitFor(() => expect(again.disabled).toBe(false));
+  expect(screen.getByRole("alert").textContent).toBe("1 file(s) could not be erased");
 });
