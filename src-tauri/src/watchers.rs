@@ -21,7 +21,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
 
 /// Kept in managed state purely to keep the watchers alive for the app's lifetime.
@@ -69,7 +69,7 @@ struct Progress {
 
 /// Emit a `progress` event. (ponytail: one event per file; add throttling only if a
 /// huge card visibly floods the UI.)
-fn emit_progress(app: &AppHandle, flow: &'static str, label: &str, done: usize, total: usize) {
+fn emit_progress(app: &AppHandle<impl Runtime>, flow: &'static str, label: &str, done: usize, total: usize) {
     let _ = app.emit("progress", Progress { flow, label: label.to_string(), done, total });
 }
 
@@ -78,7 +78,7 @@ fn emit_progress(app: &AppHandle, flow: &'static str, label: &str, done: usize, 
 /// Folder watchers bind to their configured paths here and are re-bound on every
 /// `save_config` via [`rebind_folders`], so adding/removing/re-pointing a folder rule
 /// takes effect live without an app restart.
-pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+pub fn start(app: &tauri::App<impl Runtime>) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
 
     // Drive-arrival detection feeds the same diffing worker on every platform; only
@@ -128,7 +128,7 @@ pub fn start(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Per folder rule (by index), whether its watch folder is currently being watched.
 /// `false` = the folder didn't exist at the last (re)bind — e.g. a share not mounted.
-pub fn folder_watch_status(app: &AppHandle) -> Vec<bool> {
+pub fn folder_watch_status(app: &AppHandle<impl Runtime>) -> Vec<bool> {
     app.try_state::<Mutex<WatcherHandles>>()
         .map(|h| h.lock().unwrap().watched.clone())
         .unwrap_or_default()
@@ -142,7 +142,7 @@ fn schedule_open(cfg: &AppSettings) -> bool {
 
 /// Gate for watcher-initiated work: paused → no; outside the run window / on battery →
 /// no, but remember it so [`schedule_worker`] runs it when allowed.
-fn auto_allowed(app: &AppHandle) -> bool {
+fn auto_allowed(app: &AppHandle<impl Runtime>) -> bool {
     let st = app.state::<AppState>();
     if st.is_paused() {
         return false;
@@ -159,7 +159,7 @@ fn auto_allowed(app: &AppHandle) -> bool {
 /// Once a minute: if work was held back and it's now allowed, run every drive rule for
 /// the drives still connected and every folder rule. Re-runs are idempotent (already
 /// copied files are skipped), so running "everything" is the simple, safe catch-up.
-fn schedule_worker(app: AppHandle) {
+fn schedule_worker(app: AppHandle<impl Runtime>) {
     loop {
         std::thread::sleep(Duration::from_secs(60));
         let st = app.state::<AppState>();
@@ -203,7 +203,7 @@ fn on_battery() -> bool {
 /// Build one folder watcher + worker per configured rule whose watch path exists.
 /// Dropping a returned watcher closes its worker's channel, so the worker exits —
 /// which is how [`rebind_folders`] tears down the old set.
-fn build_folder_watchers(app: &AppHandle) -> (Vec<notify::RecommendedWatcher>, Vec<bool>) {
+fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::RecommendedWatcher>, Vec<bool>) {
     let mut watchers = Vec::new();
     let folders = app.state::<AppState>().snapshot().folders;
     let mut watched = vec![false; folders.len()];
@@ -239,7 +239,7 @@ fn build_folder_watchers(app: &AppHandle) -> (Vec<notify::RecommendedWatcher>, V
 /// the stored handles drops the old watchers, which stops their workers; new workers pick
 /// up the updated rule list. ponytail: a poke arriving mid-swap could double-run a rule,
 /// but a re-move just finds nothing — harmless, so no cross-thread coordination.
-pub fn rebind_folders(app: &AppHandle) {
+pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
     let (fresh, watched) = build_folder_watchers(app);
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
         let mut h = handles.lock().unwrap();
@@ -250,7 +250,7 @@ pub fn rebind_folders(app: &AppHandle) {
 }
 
 /// Diff `/Volumes` on each poke; newly-mounted volumes are handled once.
-fn volume_worker(app: AppHandle, rx: mpsc::Receiver<()>) {
+fn volume_worker(app: AppHandle<impl Runtime>, rx: mpsc::Receiver<()>) {
     let mut seen = volume::mounted_volumes(); // seed: ignore already-mounted volumes
     while rx.recv().is_ok() {
         while rx.try_recv().is_ok() {} // coalesce an FSEvents burst
@@ -269,7 +269,7 @@ fn volume_worker(app: AppHandle, rx: mpsc::Receiver<()>) {
 }
 
 /// Handle the folder rule at `index` after 3s of quiet (a Lightroom/Finder write burst).
-fn folder_worker(app: AppHandle, index: usize, rx: mpsc::Receiver<()>) {
+fn folder_worker(app: AppHandle<impl Runtime>, index: usize, rx: mpsc::Receiver<()>) {
     loop {
         if rx.recv().is_err() {
             break;
@@ -290,7 +290,7 @@ fn folder_worker(app: AppHandle, index: usize, rx: mpsc::Receiver<()>) {
 
 /// Run the folder rule at `index`, dispatching on its destination kind. Public for
 /// the manual "Run now" trigger; a Photos rule with name-prompting surfaces the UI form.
-pub fn run_now(app: &AppHandle, index: usize) {
+pub fn run_now(app: &AppHandle<impl Runtime>, index: usize) {
     let Some(rule) = app.state::<AppState>().snapshot().folders.get(index).cloned() else {
         return;
     };
@@ -301,7 +301,7 @@ pub fn run_now(app: &AppHandle, index: usize) {
 }
 
 /// Move the watched folder's contents into its dated destination.
-fn run_folder_move(app: &AppHandle, rule: &FolderRule) {
+fn run_folder_move(app: &AppHandle<impl Runtime>, rule: &FolderRule) {
     let run = RunTarget::folder(rule);
     let ignored = app.state::<AppState>().ignored();
     match folder::run_folder_move(rule, &ignored, |done, total| emit_progress(app, "folder", &run.label, done, total)) {
@@ -327,7 +327,7 @@ fn run_folder_move(app: &AppHandle, rule: &FolderRule) {
     }
 }
 
-fn handle_volume(app: &AppHandle, volume_root: &Path) {
+fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
     let Some(uuid) = volume::volume_uuid(volume_root) else {
         return;
     };
@@ -395,7 +395,7 @@ fn handle_volume(app: &AppHandle, volume_root: &Path) {
 /// Copy + verify, then cleanup/eject per policy. Public so `run_ingest_now` can call it
 /// once the UI has collected per-date names.
 pub fn run_card_ingest(
-    app: &AppHandle,
+    app: &AppHandle<impl Runtime>,
     rule: &CardRule,
     volume_root: &Path,
     names: &BTreeMap<String, String>,
@@ -484,7 +484,7 @@ struct DrivePending {
 /// rule's cleanup is "ask", and an "always" eject still happens whatever `eject` says.
 /// Before touching the volume we re-check its UUID, so a different drive remounted at
 /// the same path can never be erased with another card's file list.
-pub fn finish_drive(app: &AppHandle, uuid: &str, erase: bool, eject: bool) -> Result<(), String> {
+pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, eject: bool) -> Result<(), String> {
     let p = app
         .state::<AppState>()
         .pending
@@ -528,7 +528,7 @@ fn effective_answers(rule: &CardRule, erase: bool, eject: bool) -> (bool, bool) 
 
 /// Delete an import's verified sources from the drive (`ingest::cleanup` re-checks the
 /// all-or-nothing gate itself) and log the outcome.
-fn erase_drive(app: &AppHandle, report: &ingest::IngestReport) {
+fn erase_drive(app: &AppHandle<impl Runtime>, report: &ingest::IngestReport) {
     match ingest::cleanup(report) {
         Ok(c) => {
             emit_activity(app, "drive", &format!("erased {} file(s) from the drive", c.deleted.len()));
@@ -540,7 +540,7 @@ fn erase_drive(app: &AppHandle, report: &ingest::IngestReport) {
     }
 }
 
-fn eject_drive(app: &AppHandle, volume_root: &Path) {
+fn eject_drive(app: &AppHandle<impl Runtime>, volume_root: &Path) {
     match ingest::eject(volume_root, EjectPolicy::Always) {
         Ok(_) => {
             emit_activity(app, "drive", "drive ejected");
@@ -553,7 +553,7 @@ fn eject_drive(app: &AppHandle, volume_root: &Path) {
 
 /// Revert a folder rule's last move: files go back to the watch folder and are added to
 /// the ignore set first, so the watcher doesn't immediately move them out again.
-pub fn undo_last(app: &AppHandle, rule_key: &str) -> Result<String, String> {
+pub fn undo_last(app: &AppHandle<impl Runtime>, rule_key: &str) -> Result<String, String> {
     let st = app.state::<AppState>();
     let moves = st.take_undo(rule_key).ok_or("there is no move to undo for this rule")?;
     st.add_ignored(moves.iter().map(|m| m.src.clone()));
@@ -577,7 +577,7 @@ fn photos_files(rule: &FolderRule) -> Vec<PathBuf> {
 }
 
 /// Photos-flow entry point: prompt for names if configured, otherwise import now.
-fn run_photos_flow(app: &AppHandle, index: usize, rule: &FolderRule) {
+fn run_photos_flow(app: &AppHandle<impl Runtime>, index: usize, rule: &FolderRule) {
     let Destination::Photos { album_mode, prompt_name, .. } = &rule.target else {
         return;
     };
@@ -599,7 +599,7 @@ fn run_photos_flow(app: &AppHandle, index: usize, rule: &FolderRule) {
 }
 
 /// Import the watched folder at `index` with a date→name map (the confirmed naming form).
-pub fn run_photos_import_named(app: &AppHandle, index: usize, names: &BTreeMap<String, String>) {
+pub fn run_photos_import_named(app: &AppHandle<impl Runtime>, index: usize, names: &BTreeMap<String, String>) {
     let Some(rule) = app.state::<AppState>().snapshot().folders.get(index).cloned() else {
         return;
     };
@@ -610,7 +610,7 @@ pub fn run_photos_import_named(app: &AppHandle, index: usize, names: &BTreeMap<S
 }
 
 fn do_photos_import(
-    app: &AppHandle,
+    app: &AppHandle<impl Runtime>,
     rule: &FolderRule,
     files: &[PathBuf],
     names: &BTreeMap<String, String>,
@@ -681,7 +681,7 @@ fn fda_blocked(volume_root: &Path) -> bool {
 
 /// Show a system notification if the user's level allows it (`is_error` = a failure or
 /// something that needs them).
-fn notify(app: &AppHandle, is_error: bool, title: &str, body: &str) {
+fn notify(app: &AppHandle<impl Runtime>, is_error: bool, title: &str, body: &str) {
     let show = match app.state::<AppState>().snapshot().app.notify {
         NotifyLevel::All => true,
         NotifyLevel::Errors => is_error,
@@ -737,7 +737,7 @@ impl RunTarget {
     #[allow(clippy::too_many_arguments)]
     fn finished(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<impl Runtime>,
         ok: usize,
         skipped: usize,
         failed: usize,
@@ -758,7 +758,7 @@ impl RunTarget {
 
     /// Record a run that couldn't complete (destination unavailable, Photos refused).
     /// Always recorded, so the Flow map flags the rule as needing attention.
-    fn failed(&self, app: &AppHandle, failed: usize, detail: String) {
+    fn failed(&self, app: &AppHandle<impl Runtime>, failed: usize, detail: String) {
         self.record(app, 0, 0, failed, "failed", detail, 0, Vec::new());
     }
 
@@ -766,7 +766,7 @@ impl RunTarget {
     #[allow(clippy::too_many_arguments)]
     fn record(
         &self,
-        app: &AppHandle,
+        app: &AppHandle<impl Runtime>,
         ok: usize,
         skipped: usize,
         failed: usize,
@@ -796,7 +796,7 @@ impl RunTarget {
     }
 }
 
-fn emit_activity(app: &AppHandle, flow: &str, message: &str) {
+fn emit_activity(app: &AppHandle<impl Runtime>, flow: &str, message: &str) {
     tracing::info!(flow, "{message}");
     let entry = ActivityEntry {
         flow: flow.to_string(),

@@ -9,7 +9,7 @@ use tauri::{
     Emitter, Manager, WindowEvent,
 };
 
-pub(crate) fn show_main(app: &tauri::AppHandle) {
+pub(crate) fn show_main(app: &tauri::AppHandle<impl tauri::Runtime>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize(); // a minimized window won't come back with show() alone
         let _ = w.show();
