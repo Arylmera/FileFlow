@@ -135,7 +135,9 @@ tell application "Photos"{prepare}
   repeat with n from 1 to count of theFiles
     try
       set theItems to {{}}
-      set theItems to import {{item n of theFiles}}{into} skip check duplicates {skip}
+      with timeout of {IMPORT_SECONDS} seconds
+        set theItems to import {{item n of theFiles}}{into} skip check duplicates {skip}
+      end timeout
       if (count of theItems) > 0 then
         set theAnswers to theAnswers & n & " ok" & linefeed
       else
@@ -152,6 +154,9 @@ return theAnswers"#,
     )
 }
 
+/// How long Photos may take for one file. AppleScript itself gives up after 2 minutes, which a
+/// long video, or a question that Photos asks about a duplicate, can take.
+const IMPORT_SECONDS: u32 = 1800;
 /// AppleScript's error when the user did not let FileFlow control Photos.
 const NOT_AUTHORIZED: i32 = -1743;
 /// AppleScript's errors when a command gives no result at all: no item, and no failure.
