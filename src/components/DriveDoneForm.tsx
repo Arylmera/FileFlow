@@ -19,6 +19,12 @@ export function DriveDoneForm({ req, onClose }: { req: DrivePending; onClose: ()
       await api.finishDrive(req.uuid, doErase, doEject);
     } catch (e) {
       alert(String(e)); // e.g. the drive was unplugged before the answer
+      if (doErase || doEject) {
+        // The question still stands: connect the drive and answer again, or keep the files.
+        answered.current = false;
+        setBusy(false);
+        return;
+      }
     }
     onClose();
   }

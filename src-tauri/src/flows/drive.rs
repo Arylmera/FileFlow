@@ -190,21 +190,24 @@ struct DrivePending {
 /// Before touching the volume we re-check its UUID, so a different drive remounted at
 /// the same path can never be erased with another card's file list.
 pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, eject: bool) -> Result<(), String> {
-    let p = app
-        .state::<AppState>()
-        .pending
-        .lock()
-        .unwrap()
-        .remove(&uuid.to_lowercase())
-        .ok_or("this drive has no pending import")?;
-    let (erase, eject) = effective_answers(&p.rule, erase, eject);
+    let st = app.state::<AppState>();
+    let key = uuid.to_lowercase();
+    const NONE: &str = "this drive has no pending import";
+    let (answers, volume_root) = {
+        let pending = st.pending.lock().unwrap();
+        let p = pending.get(&key).ok_or(NONE)?;
+        (effective_answers(&p.rule, erase, eject), p.volume_root.clone())
+    };
+    let (erase, eject) = answers;
+    // Only an answer that can be carried out uses up the question: after an error the user
+    // can connect the drive and answer again.
+    if (erase || eject) && !volume::volume_uuid(&volume_root).is_some_and(|u| u.eq_ignore_ascii_case(uuid)) {
+        return Err("The drive is no longer connected, so nothing was erased or ejected.".into());
+    }
+    let p = st.pending.lock().unwrap().remove(&key).ok_or(NONE)?;
     if !erase && !eject {
         emit_activity(app, "drive", &format!("{}: files kept on the drive", p.rule.label));
         return Ok(());
-    }
-    let same_drive = volume::volume_uuid(&p.volume_root).is_some_and(|u| u.eq_ignore_ascii_case(uuid));
-    if !same_drive {
-        return Err("The drive is no longer connected, so nothing was erased or ejected.".into());
     }
     let app = app.clone();
     std::thread::spawn(move || {

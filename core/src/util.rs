@@ -1,6 +1,7 @@
 //! Small filename predicates shared by the ingest and Photos scanners.
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -124,6 +125,31 @@ pub fn files_equal(a: &Path, b: &Path, len: u64) -> bool {
         remaining -= n as u64;
     }
     true
+}
+
+/// The size and date of a file at one moment, to tell later if it is still the same file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    len: u64,
+    /// Modification time in seconds since 1970.
+    modified: i64,
+}
+
+impl Stamp {
+    pub fn of(path: &Path) -> std::io::Result<Self> {
+        std::fs::metadata(path).map(|m| Self::from(&m))
+    }
+
+    /// Is `path` still that file? The date may differ by the 2 s that FAT and exFAT round it by.
+    pub fn matches(&self, path: &Path) -> bool {
+        Self::of(path).is_ok_and(|now| now.len == self.len && now.modified.abs_diff(self.modified) <= 2)
+    }
+}
+
+impl From<&std::fs::Metadata> for Stamp {
+    fn from(m: &std::fs::Metadata) -> Self {
+        Stamp { len: m.len(), modified: filetime::FileTime::from_last_modification_time(m).unix_seconds() }
+    }
 }
 
 /// A new hidden name in `dir` for a file that is not finished: scans and watchers leave it alone.

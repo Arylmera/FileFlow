@@ -5,7 +5,7 @@
 //! all-or-nothing guarantee holds even if a caller forgets to.
 
 use crate::config::{CardRule, EjectPolicy, RawJpeg};
-use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter};
+use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp};
 use crate::layout;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,9 @@ pub struct IngestReport {
     pub failed: Vec<FailedCopy>,
     /// Bytes written this run (copied files only).
     pub bytes: u64,
+    /// What each source was when it was copied or found present: [`cleanup`] deletes only that.
+    #[serde(skip)]
+    pub stamps: HashMap<PathBuf, Stamp>,
 }
 
 impl IngestReport {
@@ -418,7 +421,10 @@ pub fn run_ingest(plan: &[PlannedCopy], mut on_progress: impl FnMut(usize, usize
     for (i, pc) in plan.iter().enumerate() {
         on_progress(i, total);
         let src_len = match std::fs::metadata(&pc.src) {
-            Ok(m) => m.len(),
+            Ok(m) => {
+                report.stamps.insert(pc.src.clone(), Stamp::from(&m));
+                m.len()
+            }
             Err(e) => {
                 report.failed.push(FailedCopy { src: pc.src.clone(), error: e.to_string() });
                 continue;
@@ -484,6 +490,12 @@ pub fn cleanup(report: &IngestReport) -> Result<CleanupReport> {
     }
     let mut out = CleanupReport::default();
     for src in report.deletable_sources() {
+        // The answer to "erase?" can come much later, with new photos under the same names.
+        if src.exists() && !report.stamps.get(src).is_some_and(|s| s.matches(src)) {
+            let error = "changed since it was copied, so it was kept".to_string();
+            out.failed.push(FailedCopy { src: src.clone(), error });
+            continue;
+        }
         match std::fs::remove_file(src) {
             Ok(()) => out.deleted.push(src.clone()),
             Err(e) => out.failed.push(FailedCopy { src: src.clone(), error: e.to_string() }),

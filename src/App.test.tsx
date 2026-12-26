@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
 import App from "./App";
-import { answer, answerQuestions, callsOf, card, config, folder, later, send } from "./test/backend";
+import { alerts, answer, answerQuestions, callsOf, card, config, folder, later, send } from "./test/backend";
 
 const open = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
@@ -96,4 +96,16 @@ test("every question goes through the dialog plugin's own confirm", () => {
   for (const [file, source] of asking) {
     expect(source, file).toMatch(/import \{[^}]*\bconfirm\b[^}]*\} from "@tauri-apps\/plugin-dialog"/);
   }
+});
+
+test("an answer that fails keeps the question open, and keeping the files always closes it", async () => {
+  await start();
+  await send("drive-pending", { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false });
+  answer("finish_drive", () => Promise.reject("The drive is no longer connected"));
+  open("Erase 2 files");
+  await waitFor(() => expect(alerts()).toEqual(["The drive is no longer connected"]));
+  await waitFor(() => open("Erase 2 files"));
+  await waitFor(() => expect(callsOf("finish_drive")).toHaveLength(2));
+  await waitFor(() => open("Keep files"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

@@ -129,6 +129,27 @@ fn folder_rule_moves_records_and_undoes() {
 }
 
 #[test]
+fn an_undo_that_fails_can_be_done_again() {
+    let b = Bench::new(folder_config);
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        put(&b.path("in").join(name), name.as_bytes());
+    }
+    let (h, key) = (b.app.handle(), format!("folder:{}", b.path("in").display()));
+    run_now(h, 0);
+
+    // The disk is away: nothing comes back, and everything can still be undone.
+    std::fs::rename(b.path("out"), b.path("away")).unwrap();
+    assert_eq!(undo_last(h, &key).unwrap(), "undo: put back 0 file(s), 3 could not be");
+    std::fs::rename(b.path("away"), b.path("out")).unwrap();
+
+    // One file was deleted for good: the others come back, and nothing is left to undo.
+    std::fs::remove_file(b.path("out/2026/2026-06-20/b.txt")).unwrap();
+    assert_eq!(undo_last(h, &key).unwrap(), "undo: put back 2 file(s), 1 could not be");
+    assert!(b.path("in/a.txt").is_file() && b.path("in/c.txt").is_file());
+    assert!(undo_last(h, &key).is_err());
+}
+
+#[test]
 fn folder_rule_with_no_destination_records_a_failed_run() {
     let b = Bench::new(folder_config);
     std::fs::remove_dir(b.path("out")).unwrap();
@@ -208,6 +229,7 @@ fn ask_first_waits_for_an_answer_and_keeps_the_files() {
     b.ingest(&rule);
     let err = finish_drive(h, "CARD-1", true, false).unwrap_err();
     assert_eq!(err, "The drive is no longer connected, so nothing was erased or ejected.");
+    assert_eq!(finish_drive(h, "CARD-1", false, false), Ok(()), "the question still stands");
     assert!(b.path("card/DCIM/a.arw").is_file());
 }
 

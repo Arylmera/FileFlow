@@ -3,7 +3,9 @@
 use crate::report::{emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
 use crate::state::AppState;
 use fileflow_core::config::FolderRule;
-use fileflow_core::folder;
+use fileflow_core::folder::{self, Moved};
+use std::collections::HashSet;
+use std::path::Path;
 use tauri::{AppHandle, Manager, Runtime};
 
 /// Move the watched folder's contents into its dated destination.
@@ -38,10 +40,14 @@ pub fn run_folder_move(app: &AppHandle<impl Runtime>, rule: &FolderRule) {
 /// the ignore set first, so the watcher doesn't immediately move them out again.
 pub fn undo_last(app: &AppHandle<impl Runtime>, rule_key: &str) -> Result<String, String> {
     let st = app.state::<AppState>();
-    let moves = st.take_undo(rule_key).ok_or("there is no move to undo for this rule")?;
+    let moves = st.last_move(rule_key).ok_or("there is no move to undo for this rule")?;
     st.add_ignored(moves.iter().map(|m| m.src.clone()));
     let rep = folder::undo_moves(&moves);
     st.add_ignored(rep.moved.iter().map(|m| m.dest.clone())); // de-collided names, if any
+    // A file that failed stays undoable (its disk may be away), unless it is gone for good.
+    let gone = |m: &Moved| !m.dest.exists() && m.dest.parent().is_some_and(Path::is_dir);
+    let failed: HashSet<_> = rep.failed.iter().map(|f| &f.src).collect();
+    st.finish_undo(rule_key, moves.into_iter().filter(|m| failed.contains(&m.dest) && !gone(m)).collect());
     let msg = format!("undo: put back {} file(s), {} could not be", rep.moved.len(), rep.failed.len());
     emit_activity(app, "folder", &msg);
     Ok(msg)

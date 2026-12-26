@@ -373,7 +373,7 @@ fn cleanup_blocked_leaves_card_untouched() {
         skipped: vec![],
         folders: vec![],
         failed: vec![FailedCopy { src: PathBuf::from("/nope/b.arw"), error: "boom".into() }],
-        bytes: 0,
+        ..Default::default()
     };
     assert!(cleanup(&report).is_err(), "any failure blocks cleanup");
     assert!(src.exists(), "no source deleted when the set is not fully clean");
@@ -945,4 +945,22 @@ fn an_atomic_write_that_fails_keeps_the_old_file() {
     std::fs::create_dir_all(blocked.join("x")).unwrap();
     assert!(fileflow_core::util::write_atomic(&blocked, b"new").is_err());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn cleanup_keeps_a_file_that_changed_since_it_was_copied() {
+    let (card, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (same, new) = (card.path().join("DCIM/a.arw"), card.path().join("DCIM/b.arw"));
+    write_file(&same, b"first", 1_718_000_000);
+    write_file(&new, b"first", 1_718_000_000);
+    let plan = plan_ingest(&rule(&["DCIM"], "/", &[]), card.path(), &BTreeMap::new(), dest.path());
+    let report = run_ingest(&plan, |_, _| {});
+    assert_eq!(report.copied.len(), 2);
+
+    // The card went back to the camera, which used a name again for a photo of the same size.
+    write_file(&new, b"other", 1_718_090_000);
+    let done = cleanup(&report).unwrap();
+    assert_eq!(done.deleted, vec![same]);
+    assert_eq!(done.failed.len(), 1);
+    assert_eq!(std::fs::read(&new).unwrap(), b"other");
 }

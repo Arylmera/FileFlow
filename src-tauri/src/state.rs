@@ -189,12 +189,20 @@ impl AppState {
         self.save_undo(&u);
     }
 
-    /// Take a rule's last move out of the store (it can be undone once).
-    pub fn take_undo(&self, rule_key: &str) -> Option<Vec<Moved>> {
+    /// A rule's last move. It stays in the store until [`Self::finish_undo`].
+    pub fn last_move(&self, rule_key: &str) -> Option<Vec<Moved>> {
+        self.undo.lock().unwrap().batches.get(rule_key).cloned()
+    }
+
+    /// After an undo: keep only what could not be put back, so it can be tried again.
+    pub fn finish_undo(&self, rule_key: &str, left: Vec<Moved>) {
         let mut u = self.undo.lock().unwrap();
-        let moves = u.batches.remove(rule_key);
+        if left.is_empty() {
+            u.batches.remove(rule_key);
+        } else {
+            u.batches.insert(rule_key.to_string(), left);
+        }
         self.save_undo(&u);
-        moves
     }
 
     pub fn undo_keys(&self) -> Vec<String> {
@@ -385,8 +393,11 @@ mod tests {
         assert_eq!(reloaded.ignored().len(), 2, "persisted, incl. a not-yet-restored path");
         reloaded.add_ignored([]);
         assert_eq!(reloaded.ignored(), HashSet::from([kept]), "vanished paths pruned on the next add");
-        assert!(reloaded.take_undo("folder:/w").is_some());
-        assert!(reloaded.take_undo("folder:/w").is_none(), "undo is one-shot");
+        let batch = reloaded.last_move("folder:/w").unwrap();
+        reloaded.finish_undo("folder:/w", batch.clone());
+        assert_eq!(reloaded.last_move("folder:/w"), Some(batch), "what is left can be tried again");
+        reloaded.finish_undo("folder:/w", vec![]);
+        assert!(reloaded.last_move("folder:/w").is_none(), "a complete undo is one-shot");
     }
 
     fn names(dir: &Path) -> Vec<String> {
