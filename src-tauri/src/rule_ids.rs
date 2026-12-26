@@ -251,7 +251,14 @@ dest = "/docs"
         assert!(state.save_config(state.snapshot()).unwrap_err().starts_with("could not convert "));
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), CONFIG);
 
+        // What the message advises: without the file, a start does the rest and a save works.
         std::fs::remove_dir(dir.path().join("runs.jsonl")).unwrap();
+        let (state, problems) = AppState::open(dir.path().join("config.toml"));
+        assert!(problems.is_empty() && state.save_config(state.snapshot()).is_ok());
+
+        // And with the file that can be read again.
+        std::fs::write(dir.path().join("config.toml"), CONFIG).unwrap();
+        older(dir.path());
         std::fs::write(dir.path().join("runs.jsonl"), runs).unwrap();
         let (state, problems) = AppState::open(dir.path().join("config.toml"));
         assert!(problems.is_empty());

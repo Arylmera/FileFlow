@@ -175,7 +175,10 @@ impl AppState {
     pub fn save_config(&self, mut config: Config) -> Result<(), String> {
         // A config with ids counts as converted, so the next start would not do the rest.
         if let Some(e) = &self.unconverted {
-            return Err(format!("{e}. Start FileFlow again, then change your rules."));
+            return Err(format!(
+                "{e}. Start FileFlow again, then change your rules. If this comes back and the file is runs.jsonl or \
+                 undo.json, close FileFlow and move that file to another folder: it holds only the history or the last undo."
+            ));
         }
         config.fill_ids();
         self.may_write(&self.config_path)?;
