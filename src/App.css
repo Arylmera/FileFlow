@@ -1,5 +1,6 @@
 /* Component styles. All color and structure tokens live in theme.css — nothing
-   in this file names a raw color, so every rule works in every theme. */
+   in this file names a theme color, so every rule works in every theme. The only raw
+   colors are white on the --flow-* badges and shadows. */
 @import "./theme.css";
 
 * {
@@ -80,6 +81,24 @@ body {
   flex: 1;
 }
 
+/* Narrow window: the tabs and Save take a second line, under the name. Never with `order`:
+   the Tab key follows the document. */
+@media (max-width: 620px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: var(--s2);
+  }
+
+  .topbar strong {
+    flex: 1 0 100%;
+  }
+
+  .topbar nav {
+    flex: 1 1 0;
+    flex-wrap: wrap;
+  }
+}
+
 .tab {
   background: transparent;
   border: none;
@@ -98,7 +117,7 @@ body {
 
 .tab.active {
   background: var(--soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* --- Layout & typography ------------------------------------------------ */
@@ -167,7 +186,7 @@ button.save:not(:disabled) {
 button.primary:hover:not(:disabled),
 button.save:hover:not(:disabled) {
   background: var(--accent);
-  filter: brightness(1.07);
+  filter: brightness(0.96); /* darker: lighter drops Daylight below AA */
 }
 
 button.save:disabled {
@@ -183,6 +202,7 @@ button.danger {
 }
 
 button.danger:hover:not(:disabled) {
+  background: var(--surface); /* the hover tint takes --warn below AA in Fjord */
   border-color: var(--warn);
 }
 
@@ -273,7 +293,7 @@ button.danger:hover:not(:disabled) {
 
 ::placeholder {
   color: var(--muted);
-  opacity: 0.65;
+  opacity: 1; /* some engines dim placeholders, below the AA contrast */
 }
 
 .check {
@@ -306,7 +326,6 @@ button.danger:hover:not(:disabled) {
 
 .empty .hint {
   font-size: 12px;
-  opacity: 0.85;
 }
 
 .list,
@@ -325,7 +344,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .list li:hover {
-  background: var(--hover);
+  background: var(--surface); /* not --hover: rows hold muted and warn text (AA) */
 }
 
 .card-edit {
@@ -409,7 +428,7 @@ details.card-edit[open] > .card-head::before {
   margin: 0 0 var(--s2);
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .cols {
@@ -422,9 +441,9 @@ details.card-edit[open] > .card-head::before {
 /* One split-by-extension route: extensions + dest + layout + remove, boxed together. */
 .route-row {
   display: grid;
-  grid-template-columns: 1fr 1.4fr 1.4fr auto;
+  grid-template-columns: 1fr 2fr; /* two lines: the destination has a button beside it */
   gap: var(--s3);
-  align-items: end;
+  align-items: start;
   margin-top: var(--s3);
   padding: var(--s3);
   border: 1px solid var(--border);
@@ -433,6 +452,23 @@ details.card-edit[open] > .card-head::before {
 
 .route-row .field {
   margin: 0;
+  min-width: 0;
+}
+
+/* Level with the inputs, one label line down. */
+.route-row > button {
+  margin-top: 22px;
+  justify-self: start;
+}
+
+@media (max-width: 720px) {
+  .route-row {
+    grid-template-columns: 1fr;
+  }
+
+  .route-row > button {
+    margin-top: 0;
+  }
 }
 
 .preview {
@@ -464,12 +500,12 @@ details.card-edit[open] > .card-head::before {
 
 .badge.ok {
   background: var(--ok);
-  color: #fff;
+  color: var(--on-ok);
 }
 
 .badge.warn {
   background: var(--warn);
-  color: #fff;
+  color: var(--on-warn);
 }
 
 .badge.drive {
@@ -513,6 +549,10 @@ details.card-edit[open] > .card-head::before {
   align-items: center;
   justify-content: center;
   animation: backdrop-in var(--t) ease-out;
+}
+
+.modal:focus {
+  outline: none; /* it takes the focus only to hold it; its controls show theirs */
 }
 
 .modal {
@@ -765,25 +805,12 @@ details.card-edit[open] > .card-head::before {
   opacity: 0.5;
 }
 
-/* actions reveal on hover/keyboard focus; scrim fades the dest text beneath them */
 .lane-actions {
-  position: absolute;
-  right: var(--s3);
-  top: 50%;
-  transform: translateY(-50%);
+  grid-column: 1 / -1; /* their own line, so they hide no text */
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
-  padding-left: 40px;
-  background: linear-gradient(90deg, transparent, var(--surface) 28px);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--t);
-}
-
-.lane:hover .lane-actions,
-.lane:focus-within .lane-actions {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .lane-actions button {
@@ -842,9 +869,25 @@ details.card-edit[open] > .card-head::before {
   stroke-width: 16;
 }
 
+.fg-edge:focus-visible .fg-line {
+  stroke-width: 7; /* wider than a selected line: focus can sit on the selected flow */
+}
+
 .fg-action {
   fill: var(--muted);
   font-size: 11px;
+}
+
+/* The map scales with its width: larger type keeps the labels readable in a narrow window. */
+@media (max-width: 700px) {
+  .fg-node .t1 {
+    font-size: 15px;
+  }
+
+  .fg-node .t2,
+  .fg-action {
+    font-size: 14px;
+  }
 }
 
 /* the d-* palette exists for HTML dots (background); SVG needs fill */
@@ -903,6 +946,10 @@ details.card-edit[open] > .card-head::before {
   gap: 6px;
   padding: var(--s2);
   text-align: left;
+}
+
+.theme-card:hover:not(:disabled) {
+  background: var(--surface); /* muted text on it (AA); the border shows the hover */
 }
 
 .theme-card.on {
@@ -1004,5 +1051,9 @@ details.card-edit[open] > .card-head::before {
 }
 
 .stats-table .warnN {
+  color: var(--warn);
+}
+
+.form-problem {
   color: var(--warn);
 }

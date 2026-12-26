@@ -5,10 +5,23 @@
 //! *structured* output — `diskutil`'s plist on macOS, `Win32_Volume` JSON on Windows —
 //! so an OS format tweak can't silently mis-match a card.
 
-pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, volume_uuid};
+pub use imp::{find_volume_by_uuid, is_boot_volume, mounted, mounted_volumes, name, volume_uuid};
+
+pub struct Mounted {
+    pub path: std::path::PathBuf,
+    pub uuid: Option<String>,
+    pub name: String,
+}
+
+/// A volume that is mounted as a folder has the name of that folder.
+#[cfg(not(target_os = "windows"))]
+fn folder_name(path: &std::path::Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::Mounted;
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -28,6 +41,11 @@ mod imp {
         out
     }
 
+    /// The name that Finder shows.
+    pub fn name(path: &Path) -> String {
+        super::folder_name(path)
+    }
+
     /// True if `path` resolves to the boot volume (`/`). The boot disk surfaces in
     /// `/Volumes` as a symlink, so we canonicalize before comparing. Never eject it.
     pub fn is_boot_volume(path: &Path) -> bool {
@@ -39,6 +57,11 @@ mod imp {
         mounted_volumes()
             .into_iter()
             .find(|p| volume_uuid(p).map(|u| u.eq_ignore_ascii_case(uuid)).unwrap_or(false))
+    }
+
+    /// Every mounted volume.
+    pub fn mounted() -> Vec<Mounted> {
+        mounted_volumes().into_iter().map(|path| Mounted { uuid: volume_uuid(&path), name: name(&path), path }).collect()
     }
 
     /// Resolve the volume UUID for a mount path via `diskutil info -plist`.
@@ -63,6 +86,7 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::Mounted;
     use fileflow_core::windows::{parse_win32_volumes, WinVolume, LIST_VOLUMES_COMMAND};
     use std::collections::HashSet;
     use std::os::windows::process::CommandExt;
@@ -116,6 +140,11 @@ mod imp {
             .collect()
     }
 
+    /// The label of the drive, or its letter when it has none or can't be read.
+    pub fn name(path: &Path) -> String {
+        name_in(&list_volumes(), path)
+    }
+
     /// True for the Windows system drive (`%SystemDrive%`, normally `C:`). Never eject it.
     pub fn is_boot_volume(path: &Path) -> bool {
         let sys = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
@@ -133,11 +162,32 @@ mod imp {
 
     /// The volume GUID for a mount path (`E:\` → the `\\?\Volume{GUID}\` GUID).
     pub fn volume_uuid(path: &Path) -> Option<String> {
+        volume_at(&list_volumes(), path).and_then(|v| v.uuid.clone())
+    }
+
+    /// Every mounted volume, from *one* query: [`list_volumes`] starts a
+    /// PowerShell (about 0.4 s) and already answers for all of them.
+    pub fn mounted() -> Vec<Mounted> {
+        let mounted = mounted_volumes(); // first: a drive that arrives now must not show without its UUID
+        let volumes = list_volumes();
+        mounted
+            .into_iter()
+            .map(|path| Mounted {
+                uuid: volume_at(&volumes, &path).and_then(|v| v.uuid.clone()),
+                name: name_in(&volumes, &path),
+                path,
+            })
+            .collect()
+    }
+
+    fn volume_at<'a>(volumes: &'a [WinVolume], path: &Path) -> Option<&'a WinVolume> {
         let want = path.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_uppercase();
-        list_volumes()
-            .iter()
-            .find(|v| v.drive_letter.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&want)))
-            .and_then(|v| v.uuid.clone())
+        volumes.iter().find(|v| v.drive_letter.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&want)))
+    }
+
+    fn name_in(volumes: &[WinVolume], path: &Path) -> String {
+        let label = volume_at(volumes, path).and_then(|v| v.label.as_deref()).unwrap_or_default();
+        fileflow_core::windows::drive_name(label, &path.to_string_lossy())
     }
 }
 
@@ -150,6 +200,9 @@ mod imp {
     pub fn mounted_volumes() -> HashSet<PathBuf> {
         HashSet::new()
     }
+    pub fn name(path: &Path) -> String {
+        super::folder_name(path)
+    }
     pub fn is_boot_volume(_path: &Path) -> bool {
         false
     }
@@ -159,4 +212,12 @@ mod imp {
     pub fn volume_uuid(_path: &Path) -> Option<String> {
         None
     }
+    pub fn mounted() -> Vec<super::Mounted> {
+        Vec::new()
+    }
+}
+
+/// Is the volume at `path` the drive with this ID? The drives at one path can change.
+pub fn is_volume(path: &std::path::Path, uuid: &str) -> bool {
+    volume_uuid(path).is_some_and(|u| u.eq_ignore_ascii_case(uuid))
 }

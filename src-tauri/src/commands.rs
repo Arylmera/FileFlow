@@ -1,7 +1,8 @@
 //! Thin, typed IPC surface over the core engine + watchers.
 
+use crate::running::Running;
 use crate::state::{ActivityEntry, AppState, MonthStats, RunRecord};
-use crate::{volume, watchers};
+use crate::{flows, volume, watchers};
 use fileflow_core::config::{AfterImport, CardRule, Config, Destination, EjectPolicy};
 use fileflow_core::ingest::{self, DateGroup};
 use std::collections::BTreeMap;
@@ -10,7 +11,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(serde::Serialize)]
 pub struct MountedCard {
-    pub label: String, // volume name (the /Volumes dir name)
+    pub label: String, // volume name; on Windows the drive letter when it has none
     pub path: PathBuf,
     pub uuid: Option<String>,
     pub matched: bool, // matches a configured card rule
@@ -64,27 +65,23 @@ fn resolve_card(state: &AppState, uuid: &str) -> Result<(CardRule, PathBuf, Path
 pub fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Result<(), String> {
     validate(&config)?;
     config.app.ensure_reachable();
-    config.save(&state.config_path).map_err(|e| e.to_string())?;
-    crate::apply_window_mode(&app, &config.app);
-    *state.config.lock().unwrap() = config;
-    watchers::rebind_folders(&app); // pick up added/removed/re-pointed folder rules without a restart
+    let settings = config.app.clone();
+    state.save_config(config)?;
+    crate::apply_window_mode(&app, &settings);
+    watchers::rebind_in_background(&app); // pick up added/removed/re-pointed folder rules without a restart
     Ok(())
 }
 
-#[tauri::command]
+// `async`: off the main thread, so a slow drive query does not freeze the window.
+#[tauri::command(async)]
 pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
     let cfg = state.snapshot();
-    let mut out: Vec<MountedCard> = volume::mounted_volumes()
+    let mut out: Vec<MountedCard> = volume::mounted()
         .into_iter()
-        .map(|path| {
-            let uuid = volume::volume_uuid(&path);
+        .map(|volume::Mounted { path, uuid, name }| {
             let rule = uuid.as_deref().and_then(|u| cfg.card(u));
             MountedCard {
-                label: path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("")
-                    .to_string(),
+                label: name,
                 matched: rule.is_some(),
                 rule_label: rule.map(|r| r.label.clone()),
                 ejectable: !volume::is_boot_volume(&path),
@@ -98,36 +95,37 @@ pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
 }
 
 /// Resolve + pre-flight the destination and return the distinct capture dates,
-/// so the UI can show the naming form.
-#[tauri::command]
+/// so the UI can show the naming form. `async`: it reads the date of every file.
+#[tauri::command(async)]
 pub fn prepare_ingest(state: State<AppState>, uuid: String) -> Result<Vec<DateGroup>, String> {
     let (rule, volume_root, _) = resolve_card(&state, &uuid)?;
     Ok(ingest::scan_dates(&rule, &volume_root))
 }
 
 /// Manual card ingest. `names` maps `YYYY-MM-DD` → folder name (one entry in single mode).
-/// Runs on a background thread; progress streams via `activity` events.
-#[tauri::command]
+/// `async`: it looks for the drive first. The copy has its own thread; progress streams via `activity` events.
+#[tauri::command(async)]
 pub fn run_ingest_now(
     app: AppHandle,
     uuid: String,
     names: BTreeMap<String, String>,
 ) -> Result<(), String> {
     let (rule, volume_root, dest) = resolve_card(&app.state::<AppState>(), &uuid)?;
+    let running = Running::now(&app, flows::drive::run_key(&uuid))?;
     std::thread::spawn(move || {
-        watchers::run_card_ingest(&app, &rule, &volume_root, &names, &dest);
+        flows::drive::run_card_ingest(&app, &rule, &volume_root, &names, &dest, &running);
     });
     Ok(())
 }
 
 /// The user's answer to a `drive-pending` confirmation: erase and/or eject the drive.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn finish_drive(app: AppHandle, uuid: String, erase: bool, eject: bool) -> Result<(), String> {
-    watchers::finish_drive(&app, &uuid, erase, eject)
+    flows::drive::finish_drive(&app, &uuid, erase, eject)
 }
 
 /// Manually eject a mounted volume by its mount path. Independent of any rule.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn eject_now(path: PathBuf) -> Result<(), String> {
     if volume::is_boot_volume(&path) {
         return Err("refusing to eject the boot disk".into());
@@ -139,14 +137,14 @@ pub fn eject_now(path: PathBuf) -> Result<(), String> {
 /// Run the folder rule at `index` now, dispatching on its kind. A Photos rule with
 /// name-prompting emits `photos-ready`; everything else runs immediately.
 #[tauri::command]
-pub fn run_folder_now(app: AppHandle, index: usize) {
-    std::thread::spawn(move || watchers::run_now(&app, index));
+pub fn run_folder_now(app: AppHandle, index: usize) -> Result<(), String> {
+    flows::start_folder_rule(&app, index)
 }
 
 /// Import the Photos folder rule at `index` with a date→name map (confirmed naming form).
 #[tauri::command]
-pub fn run_photos_import_now(app: AppHandle, index: usize, names: BTreeMap<String, String>) {
-    std::thread::spawn(move || watchers::run_photos_import_named(&app, index, &names));
+pub fn run_photos_import_now(app: AppHandle, index: usize, names: BTreeMap<String, String>) -> Result<(), String> {
+    flows::photos::start_named_import(&app, index, names)
 }
 
 #[tauri::command]
@@ -166,10 +164,11 @@ pub fn get_stats(state: State<AppState>) -> Vec<MonthStats> {
     state.stats()
 }
 
-/// Revert a folder rule's last move (`rule_key` = `folder:{watch}`).
-#[tauri::command]
+/// Revert a folder rule's last move (`rule_key` = `folder:{id}`). `async`: between two disks
+/// the files are copied back.
+#[tauri::command(async)]
 pub fn undo_last(app: AppHandle, rule_key: String) -> Result<String, String> {
-    watchers::undo_last(&app, &rule_key)
+    flows::folder::undo_last(&app, &rule_key)
 }
 
 /// Rule keys whose last move can be undone.
@@ -197,14 +196,16 @@ pub fn import_config(path: PathBuf) -> Result<Config, String> {
     if !path.is_file() {
         return Err(format!("{} is not a file", path.display()));
     }
-    let config = Config::load(&path).map_err(|e| e.to_string())?;
+    let mut config = Config::load(&path).map_err(|e| e.to_string())?;
+    config.fill_ids(); // a file from an older version has none
     validate(&config)?;
     Ok(config)
 }
 
 /// True if `path` (after `~` expansion) is an existing, writable directory.
-/// Drives the Cards form's live "reachable & writable?" indicator.
-#[tauri::command]
+/// Drives the rule forms' live "reachable & writable?" indicator. `async`: a share that
+/// does not answer would freeze the window.
+#[tauri::command(async)]
 pub fn dest_writable(path: String) -> bool {
     ingest::is_writable_dir(&ingest::expand(&path))
 }
@@ -235,9 +236,10 @@ fn reveal(p: &std::path::Path) -> std::io::Result<std::process::Child> {
 
 #[cfg(target_os = "windows")]
 fn reveal(p: &std::path::Path) -> std::io::Result<std::process::Child> {
-    std::process::Command::new("explorer")
-        .arg(fileflow_core::windows::explorer_select_arg(&p.to_string_lossy()))
-        .spawn()
+    use std::os::windows::process::CommandExt;
+    let select = fileflow_core::windows::explorer_select_arg(&p.to_string_lossy())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a path can't hold a quote"))?;
+    std::process::Command::new("explorer").raw_arg(select).spawn()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -288,6 +290,7 @@ mod tests {
         c.save(&path).unwrap();
         let back = super::import_config(path).unwrap();
         assert!(back.folders[0].recursive);
+        assert_eq!(back.folders[0].id, "~/in", "a file without ids gets them");
         assert!(super::import_config(dir.path().join("missing.toml")).is_err());
     }
 }

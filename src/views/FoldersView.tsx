@@ -3,8 +3,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
-import type { AfterImport, AlbumMode, Config, FolderKind, FolderRule, NameMode } from "../api";
-import { CsvField, DestField, Field, Group, RegexField } from "../components/fields";
+import type { AfterImport, AlbumMode, Config, ConfigPatch, FolderKind, FolderRule, NameMode } from "../api";
+import { ListField, DestField, Field, Group, RegexField } from "../components/fields";
 import { albumExample, folderExample } from "../lib/examples";
 import { pickFolder } from "../lib/util";
 
@@ -15,29 +15,36 @@ export function FoldersView({
   dirty,
 }: {
   config: Config;
-  patch: (p: Partial<Config>) => void;
+  patch: (p: ConfigPatch) => void;
   isMac: boolean;
   dirty: boolean; // unsaved edits: indices may not match the saved rules the backend runs
 }) {
-  const update = (i: number, p: Partial<FolderRule>) =>
-    patch({ folder: config.folder.map((r, j) => (j === i ? { ...r, ...p } : r)) });
+  // From the current rules, found by id: a picked folder arrives late.
+  const update = (id: string, p: Partial<FolderRule>) =>
+    patch((c) => ({ folder: c.folder.map((r) => (r.id === id ? { ...r, ...p } : r)) }));
   const remove = (i: number) => patch({ folder: config.folder.filter((_, j) => j !== i) });
   const addFolder = () => patch({ folder: [...config.folder, api.newFolder()] });
   const addPhotos = () => patch({ folder: [...config.folder, api.newPhotosFolder()] });
-  // A rule loaded from disk only carries its own kind's fields; flipping kind
-  // backfills the other kind's defaults so its form fields are defined.
   // Which saved rules are actually being watched (a missing folder isn't).
   const [watched, setWatched] = useState<boolean[]>([]);
   useEffect(() => {
-    api.folderWatchStatus().then(setWatched);
-    const sub = listen<boolean[]>("watch-status", (e) => setWatched(e.payload));
+    let told = false;
+    const sub = listen<boolean[]>("watch-status", (e) => {
+      told = true;
+      setWatched(e.payload);
+    });
+    // Ask only when we listen: the app looks at the folders after the window opens, and its
+    // message must not get lost, or be replaced by an answer from before it.
+    sub.then(api.folderWatchStatus).then((s) => told || setWatched(s));
     return () => {
       sub.then((f) => f());
     };
   }, []);
-  const flipKind = (i: number, kind: FolderKind) => {
+  // A rule loaded from disk only carries its own kind's fields; flipping kind
+  // backfills the other kind's defaults so its form fields are defined.
+  const flipKind = (rule: FolderRule, kind: FolderKind) => {
     const base = kind === "photos" ? api.newPhotosFolder() : api.newFolder();
-    update(i, { ...base, ...config.folder[i], kind });
+    update(rule.id, { ...base, ...rule, kind });
   };
 
   return (
@@ -69,7 +76,7 @@ export function FoldersView({
       )}
 
       {config.folder.map((rule, i) => (
-        <details key={i} className="card-edit">
+        <details key={rule.id} className="card-edit">
           <summary className="card-head">
             <div>
               <strong>
@@ -97,7 +104,7 @@ export function FoldersView({
               <button
                 disabled={dirty}
                 title={dirty ? "Save your changes first" : undefined}
-                onClick={(e) => { e.preventDefault(); api.runFolderNow(i); }}
+                onClick={(e) => { e.preventDefault(); api.runFolderNow(i).catch((err) => alert(String(err))); }}
               >
                 {rule.kind === "photos" ? "Import now" : "Move now"}
               </button>
@@ -111,7 +118,7 @@ export function FoldersView({
             <input
               placeholder={rule.kind === "photos" ? "Lightroom exports" : "Downloads sorter"}
               value={rule.label}
-              onChange={(e) => update(i, { label: e.target.value })}
+              onChange={(e) => update(rule.id, { label: e.target.value })}
             />
           </Field>
 
@@ -122,12 +129,12 @@ export function FoldersView({
                   rule.kind === "photos" ? "~/Pictures/Lightroom Exports" : "~/Downloads/Incoming"
                 }
                 value={rule.watch}
-                onChange={(e) => update(i, { watch: e.target.value })}
+                onChange={(e) => update(rule.id, { watch: e.target.value })}
               />
               <button
                 onClick={async () => {
                   const dir = await pickFolder();
-                  if (dir) update(i, { watch: dir });
+                  if (dir) update(rule.id, { watch: dir });
                 }}
               >
                 Choose…
@@ -139,7 +146,7 @@ export function FoldersView({
             <input
               type="checkbox"
               checked={rule.recursive}
-              onChange={(e) => update(i, { recursive: e.target.checked })}
+              onChange={(e) => update(rule.id, { recursive: e.target.checked })}
             />
             Include subfolders
           </label>
@@ -149,7 +156,7 @@ export function FoldersView({
           </p>
 
           <Field label="Destination" help="What to do with new files in this folder.">
-            <select value={rule.kind} onChange={(e) => flipKind(i, e.target.value as FolderKind)}>
+            <select value={rule.kind} onChange={(e) => flipKind(rule, e.target.value as FolderKind)}>
               <option value="folder">Move to a folder</option>
               {/* Apple Photos only exists on macOS; keep the option visible for an
                   existing photos rule (e.g. a config copied from a Mac) so the select
@@ -160,7 +167,7 @@ export function FoldersView({
             </select>
           </Field>
 
-          <CsvField
+          <ListField
             label="File types"
             help={
               rule.kind === "photos"
@@ -169,7 +176,7 @@ export function FoldersView({
             }
             placeholder={rule.kind === "photos" ? "jpg, jpeg, tiff, heif" : "jpg, pdf, zip"}
             value={rule.extensions}
-            onChange={(v) => update(i, { extensions: v })}
+            onChange={(v) => update(rule.id, { extensions: v })}
           />
 
           <RegexField
@@ -179,22 +186,22 @@ export function FoldersView({
             } matches. Contains-match; anchor with ^…$. Blank = all. Case-sensitive; prefix (?i) to ignore case.`}
             placeholder="^IMG_\d+"
             value={rule.include}
-            onChange={(v) => update(i, { include: v })}
+            onChange={(v) => update(rule.id, { include: v })}
           />
           <RegexField
             label="Skip files matching (optional)"
             help={`Regex on the file name (extension included). Contains-match; anchor with ^…$. Skips matches even if included above. Blank = skip none.`}
             placeholder="_thumb|\.tmp$"
             value={rule.exclude}
-            onChange={(v) => update(i, { exclude: v })}
+            onChange={(v) => update(rule.id, { exclude: v })}
           />
 
           {rule.kind === "folder" ? (
             <>
               <DestField
                 value={rule.dest}
-                onChange={(v) => update(i, { dest: v })}
-                help="Where files are moved — a folder on this Mac, a cloud folder, a network share, or an external drive."
+                onChange={(v) => update(rule.id, { dest: v })}
+                help="Where files are moved — a folder on this computer, a cloud folder, a network share, or an external drive."
               />
               <Field
                 label="Folder structure"
@@ -203,7 +210,7 @@ export function FoldersView({
                 <input
                   placeholder="{year}/{date}"
                   value={rule.layout}
-                  onChange={(e) => update(i, { layout: e.target.value })}
+                  onChange={(e) => update(rule.id, { layout: e.target.value })}
                 />
               </Field>
               <p className="preview">
@@ -211,7 +218,7 @@ export function FoldersView({
               </p>
             </>
           ) : (
-            <PhotosDest rule={rule} update={(p) => update(i, p)} />
+            <PhotosDest rule={rule} update={(p) => update(rule.id, p)} />
           )}
         </details>
       ))}
@@ -303,7 +310,7 @@ function PhotosDest({
       </Group>
 
       <Group title="After importing">
-        <Field label="Exported files" help="What to do with the files once they're safely in Photos.">
+        <Field label="Exported files" help="What to do with each file once Photos confirms it. A file that Photos doesn't confirm, such as a duplicate it left out, stays in place.">
           <select
             value={rule.after_import}
             onChange={(e) => update({ after_import: e.target.value as AfterImport })}

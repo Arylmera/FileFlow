@@ -4,9 +4,10 @@
 // The raw run history list lives behind the History tab, monthly totals behind Stats.
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+// Not window.confirm: the dialog plugin replaces that one by a call that always fails.
+import { confirm } from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
 import type { Config } from "../api";
-import type { NamingReq } from "../components/NamingForm";
 import { FlowGraph } from "../components/FlowGraph";
 import { fmtBytes, fmtCount, fmtDuration, relTime } from "../lib/util";
 
@@ -67,7 +68,7 @@ function buildLanes(config: Config, runs: api.RunRecord[]): Lane[] {
   }
 
   config.folder.forEach((f, i) => {
-    const key = `folder:${f.watch}`;
+    const key = `folder:${f.id}`;
     if (f.kind === "photos") {
       const after =
         f.after_import === "archive" ? " · archive" : f.after_import === "delete" ? " · delete" : "";
@@ -109,12 +110,12 @@ function buildLanes(config: Config, runs: api.RunRecord[]): Lane[] {
 export function FlowView({
   config,
   dirty,
-  onNeedNames,
+  onImportDrive,
   onNavigate,
 }: {
   config: Config;
   dirty: boolean; // unsaved edits: lane indices may not match the saved rules the backend runs
-  onNeedNames: (r: NamingReq) => void;
+  onImportDrive: (uuid: string, label: string, askNames: boolean) => Promise<void>;
   onNavigate: (t: "cards" | "folders") => void;
 }) {
   const [runs, setRuns] = useState<api.RunRecord[]>([]);
@@ -141,12 +142,7 @@ export function FlowView({
     }
     try {
       if (l.kind === "drive" && l.cardUuid) {
-        if (l.promptName) {
-          const dates = await api.prepareIngest(l.cardUuid);
-          onNeedNames({ kind: "card", uuid: l.cardUuid, label: l.label, dates });
-        } else {
-          await api.runIngestNow(l.cardUuid, {});
-        }
+        await onImportDrive(l.cardUuid, l.label, l.promptName);
       } else if (l.folderIndex != null) {
         // A Photos rule that prompts for a name surfaces the form via the photos-ready event.
         await api.runFolderNow(l.folderIndex);
@@ -157,8 +153,9 @@ export function FlowView({
   }
 
   async function undoLane(l: Lane) {
-    if (!confirm(`Put the files from “${l.label}”'s last move back in ${l.source}?`)) return;
     try {
+      const question = `Put the files from “${l.label}”'s last move back where they were?`;
+      if (!(await confirm(question, { title: "FileFlow", okLabel: "Undo the move", cancelLabel: "Cancel" }))) return;
       alert(await api.undoLast(l.key));
     } catch (e) {
       alert(String(e));
@@ -171,18 +168,18 @@ export function FlowView({
         <div>
           <h2>Flow</h2>
           <p className="subtitle">
-            Every automation, from where files come from to where they land. Health and counts come
-            from each rule's last run.
+            Every automation, from where files come from to where they land. Health comes from each
+            rule's last run; counts cover the last 500 runs.
           </p>
         </div>
-        <div className="seg" role="tablist">
-          <button className={mode === "map" ? "on" : ""} onClick={() => setMode("map")}>
+        <div className="seg" role="group" aria-label="View">
+          <button className={mode === "map" ? "on" : ""} aria-pressed={mode === "map"} onClick={() => setMode("map")}>
             Map
           </button>
-          <button className={mode === "history" ? "on" : ""} onClick={() => setMode("history")}>
+          <button className={mode === "history" ? "on" : ""} aria-pressed={mode === "history"} onClick={() => setMode("history")}>
             History
           </button>
-          <button className={mode === "stats" ? "on" : ""} onClick={() => setMode("stats")}>
+          <button className={mode === "stats" ? "on" : ""} aria-pressed={mode === "stats"} onClick={() => setMode("stats")}>
             Stats
           </button>
         </div>
@@ -323,7 +320,7 @@ function ErrorList({ errors, failed }: { errors: string[]; failed: number }) {
   return (
     <details className="run-errors">
       <summary>
-        {fmtCount(failed)} file{failed === 1 ? "" : "s"} failed — show why
+        {failed === 0 ? "Some files were not cleaned up" : `${fmtCount(failed)} file${failed === 1 ? "" : "s"} failed`} — show why
       </summary>
       <ul>
         {errors.map((e, i) => (

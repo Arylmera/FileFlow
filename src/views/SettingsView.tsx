@@ -1,20 +1,23 @@
 // App-wide preferences: appearance, launch/tray behavior, and troubleshooting.
 import { useEffect, useState } from "react";
-import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { isEnabled } from "@tauri-apps/plugin-autostart";
+import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
-import type { Config, NotifyLevel } from "../api";
+import type { Config, ConfigPatch, NotifyLevel } from "../api";
 import { Field, Group } from "../components/fields";
 import { ThemePicker } from "../components/ThemePicker";
+import { setLaunchAtLogin } from "../lib/util";
 
 export function SettingsView({
   config,
   patch,
+  onLoad,
   isMac,
   dirty,
 }: {
   config: Config;
-  patch: (p: Partial<Config>) => void;
+  patch: (p: ConfigPatch) => void;
+  onLoad: (loaded: Config) => void; // a file that replaces everything
   isMac: boolean;
   dirty: boolean;
 }) {
@@ -22,9 +25,13 @@ export function SettingsView({
   const [version, setVersion] = useState("");
   const trayName = isMac ? "menu bar" : "system tray";
   useEffect(() => {
-    isEnabled().then(setAutostart).catch(() => setAutostart(false));
     import("@tauri-apps/api/app").then((m) => m.getVersion()).then(setVersion).catch(() => {});
   }, []);
+
+  // Again after a save: it applies the choice of a file that was loaded.
+  useEffect(() => {
+    isEnabled().then(setAutostart).catch(() => setAutostart(false));
+  }, [dirty]);
 
   return (
     <section>
@@ -50,11 +57,15 @@ export function SettingsView({
             checked={autostart ?? false}
             disabled={autostart === null}
             onChange={async () => {
-              if (autostart) await disable();
-              else await enable();
-              const now = await isEnabled();
-              setAutostart(now);
-              patch({ app: { ...config.app, autostart: now } });
+              try {
+                await setLaunchAtLogin(!autostart);
+              } catch (e) {
+                alert(`"Launch at login" could not be changed: ${e}`);
+                return;
+              }
+              setAutostart(!autostart);
+              // The settings may have changed during the wait.
+              patch((c) => ({ app: { ...c.app, autostart: !autostart } }));
             }}
           />
           Launch at login
@@ -203,8 +214,9 @@ export function SettingsView({
                 if (typeof path !== "string") return;
                 const loaded = await api.importConfig(path);
                 const n = loaded.card.length + loaded.folder.length;
-                if (!confirm(`Replace your current rules and settings with the ${n} rule(s) in this file?`)) return;
-                patch(loaded);
+                const question = `Replace your current rules and settings with the ${n} rule(s) in this file?`;
+                if (!(await confirm(question, { title: "FileFlow", okLabel: "Replace", cancelLabel: "Cancel" }))) return;
+                onLoad(loaded);
               } catch (e) {
                 alert(`Couldn't load that file: ${e}`);
               }

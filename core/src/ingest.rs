@@ -5,7 +5,7 @@
 //! all-or-nothing guarantee holds even if a caller forgets to.
 
 use crate::config::{CardRule, EjectPolicy, RawJpeg};
-use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter};
+use crate::util::{available_space, copy_verified, disk_of, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp, OWN_FILE};
 use crate::layout;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
 
 /// A distinct capture date and how many files fall on it.
@@ -52,6 +53,9 @@ pub struct IngestReport {
     pub failed: Vec<FailedCopy>,
     /// Bytes written this run (copied files only).
     pub bytes: u64,
+    /// What each source was when it was copied or found present: [`cleanup`] deletes only that.
+    #[serde(skip)]
+    pub stamps: HashMap<PathBuf, Stamp>,
 }
 
 impl IngestReport {
@@ -99,8 +103,8 @@ pub fn resolve_dest(rule: &CardRule, volume_root: &Path) -> Result<PathBuf> {
             check_dest(&expand(&r.dest), volume_root)?;
         }
     }
-    if !rule.backup_dest.is_empty() {
-        check_dest(&expand(&rule.backup_dest), volume_root)?;
+    if !rule.backup_dest.trim().is_empty() {
+        check_dest(&expand(rule.backup_dest.trim()), volume_root)?;
     }
     Ok(dest)
 }
@@ -119,16 +123,19 @@ fn check_dest(dest: &Path, volume_root: &Path) -> Result<()> {
 /// Canonicalize, falling back to the path as-given if it can't be resolved — so the
 /// inside-the-card check compares real paths through symlinks/`..` where possible, and
 /// both sides are normalized the same way (macOS `/var` → `/private/var`, etc.).
-fn canon(p: &Path) -> PathBuf {
+pub(crate) fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// True if `dir` exists and a probe file can be written + removed (touch-test).
+/// True if `dir` exists and a probe file can be written + removed (touch-test). Each check
+/// has its own file: on Windows a file that another check is removing can't be written.
 pub fn is_writable_dir(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(".fileflow-write-test");
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!("{OWN_FILE}write-test-{}-{n}", std::process::id()));
     match std::fs::write(&probe, b"ok") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
@@ -180,6 +187,12 @@ pub fn scan_dates(rule: &CardRule, volume_root: &Path) -> Vec<DateGroup> {
     date_groups(&scan_files(rule, volume_root))
 }
 
+/// True when [`scan_dates`] would return a date. Stops at the first dated file, so asking
+/// "is there anything to import?" does not read the whole card.
+pub fn has_dated_files(rule: &CardRule, volume_root: &Path) -> bool {
+    scan_files(rule, volume_root).iter().any(|f| layout::capture_of(f).is_some())
+}
+
 /// Distinct capture dates (EXIF, else mtime) across a file list, sorted ascending — the
 /// naming form's input for both the drive and the Photos flow.
 pub fn date_groups(files: &[PathBuf]) -> Vec<DateGroup> {
@@ -205,6 +218,38 @@ fn ext_in(p: &Path, set: &[&str]) -> bool {
     p.extension().and_then(|e| e.to_str()).is_some_and(|e| set.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
+/// A file to copy off the card, with everything that has to be read from the card to
+/// decide where it goes.
+struct Source {
+    path: PathBuf,
+    cap: layout::Capture,
+    /// The file whose extension picks the route: a paired JPEG goes where its RAW goes.
+    route_by: PathBuf,
+}
+
+/// Scan the card and read each file's capture data. This is the slow part of planning
+/// (it opens every file), so an import does it once and plans both copies from it.
+fn read_sources(rule: &CardRule, volume_root: &Path) -> Vec<Source> {
+    let files = scan_files(rule, volume_root);
+    // RAW twin of each JPEG, keyed by path-without-extension (same folder, same stem).
+    let raws: HashMap<PathBuf, &PathBuf> = if rule.raw_jpeg == RawJpeg::Independent {
+        HashMap::new()
+    } else {
+        files.iter().filter(|f| ext_in(f, RAW_EXTS)).map(|f| (f.with_extension(""), f)).collect()
+    };
+    let mut out = Vec::new();
+    for f in &files {
+        let raw_twin = ext_in(f, JPEG_EXTS).then(|| raws.get(&f.with_extension(""))).flatten();
+        if rule.raw_jpeg == RawJpeg::SkipJpeg && raw_twin.is_some() {
+            continue; // the RAW carries the shot; this JPEG stays on the drive
+        }
+        let Some(cap) = layout::capture_of(f) else { continue };
+        let route_by = raw_twin.map_or(f, |raw| *raw).clone();
+        out.push(Source { path: f.clone(), cap, route_by });
+    }
+    out
+}
+
 /// Compute the copy plan. `names` maps `YYYY-MM-DD` → folder name; missing = empty.
 ///
 /// Pure (no disk writes): routing (`rule.routes`) picks each file's destination root +
@@ -223,30 +268,47 @@ pub fn plan_ingest(
     names: &BTreeMap<String, String>,
     dest_root: &Path,
 ) -> Vec<PlannedCopy> {
-    let files = scan_files(rule, volume_root);
-    // RAW twin of each JPEG, keyed by path-without-extension (same folder, same stem).
-    let raws: HashMap<PathBuf, &PathBuf> = if rule.raw_jpeg == RawJpeg::Independent {
-        HashMap::new()
-    } else {
-        files.iter().filter(|f| ext_in(f, RAW_EXTS)).map(|f| (f.with_extension(""), f)).collect()
-    };
-    let twin = |f: &Path| ext_in(f, JPEG_EXTS).then(|| raws.get(&f.with_extension("")).copied()).flatten();
+    plan_sources(rule, &read_sources(rule, volume_root), names, dest_root)
+}
 
+/// [`plan_ingest`], plus the plan for the rule's backup copy (empty when it has none):
+/// the same files and folder structure under `backup_dest`. Route *destinations* are
+/// ignored there (everything mirrors into the one backup root) but route layouts still
+/// apply, so the backup tree matches the primary.
+pub fn plan_with_backup(
+    rule: &CardRule,
+    volume_root: &Path,
+    names: &BTreeMap<String, String>,
+    dest_root: &Path,
+) -> (Vec<PlannedCopy>, Vec<PlannedCopy>) {
+    let sources = read_sources(rule, volume_root);
+    let plan = plan_sources(rule, &sources, names, dest_root);
+    let backup_root = rule.backup_dest.trim();
+    if backup_root.is_empty() {
+        return (plan, Vec::new());
+    }
+    let mut mirror = rule.clone();
+    for r in &mut mirror.routes {
+        r.dest.clear();
+    }
+    (plan, plan_sources(&mirror, &sources, names, &expand(backup_root)))
+}
+
+fn plan_sources(
+    rule: &CardRule,
+    sources: &[Source],
+    names: &BTreeMap<String, String>,
+    dest_root: &Path,
+) -> Vec<PlannedCopy> {
     let mut plan = Vec::new();
     let mut seq: BTreeMap<PathBuf, usize> = BTreeMap::new(); // dest_dir -> last seq used
     let mut pair_seq: HashMap<(PathBuf, PathBuf), usize> = HashMap::new(); // (dest_dir, stem) -> seq
-    for src in files.iter().cloned() {
-        let raw_twin = twin(&src);
-        if rule.raw_jpeg == RawJpeg::SkipJpeg && raw_twin.is_some() {
-            continue; // the RAW carries the shot; this JPEG stays on the drive
-        }
-        let Some(cap) = layout::capture_of(&src) else { continue };
+    for s in sources {
+        let (src, cap) = (&s.path, &s.cap);
         let name = names.get(&cap.date).cloned().unwrap_or_default();
 
         // First matching route overrides dest root + layout; else the rule's own.
-        // A paired JPEG routes as its RAW does, so the two never get split up.
-        let route_by = raw_twin.map(PathBuf::as_path).unwrap_or(&src);
-        let route = rule.routes.iter().find(|r| ext_matches(route_by, &r.extensions));
+        let route = rule.routes.iter().find(|r| ext_matches(&s.route_by, &r.extensions));
         let root = match route {
             Some(r) if !r.dest.is_empty() => expand(&r.dest),
             _ => dest_root.to_path_buf(),
@@ -256,7 +318,7 @@ pub fn plan_ingest(
             _ => rule.layout.as_str(),
         };
 
-        let folder = layout::render_cap(lay, &cap, &name);
+        let folder = layout::render_cap(lay, cap, &name);
         let dest_dir = root.join(&folder);
 
         let Some(orig) = src.file_name() else { continue };
@@ -275,34 +337,26 @@ pub fn plan_ingest(
             };
             let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
             let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            PathBuf::from(layout::render_filename_cap(&rule.rename, &cap, &name, n, ext, stem))
+            PathBuf::from(layout::render_filename_cap(&rule.rename, cap, &name, n, ext, stem))
         };
         let dest_path = dest_dir.join(&file_name);
-        plan.push(PlannedCopy { src, root, folder, dest_dir, dest_path });
+        plan.push(PlannedCopy { src: src.clone(), root, folder, dest_dir, dest_path });
     }
     plan
 }
 
-/// The plan for a rule's backup copy: the same files and folder structure under
-/// `backup_root`. Route *destinations* are ignored (everything mirrors into the one
-/// backup root) but route layouts still apply, so the backup tree matches the primary.
-pub fn plan_backup(
-    rule: &CardRule,
-    volume_root: &Path,
-    names: &BTreeMap<String, String>,
-    backup_root: &Path,
-) -> Vec<PlannedCopy> {
-    let mut mirror = rule.clone();
-    for r in &mut mirror.routes {
-        r.dest.clear();
-    }
-    plan_ingest(&mirror, volume_root, names, backup_root)
+/// Refuse a plan whose new bytes don't fit at their destination. Files already present
+/// with the same size count as zero (they'll be skipped). Destinations on one disk share its
+/// space. Destinations whose free space can't be measured are not checked.
+pub fn check_space(plan: &[PlannedCopy]) -> Result<()> {
+    check_space_with(plan, disk_of, available_space)
 }
 
-/// Refuse a plan whose new bytes don't fit at their destination. Files already present
-/// with the same size count as zero (they'll be skipped). Destinations whose free space
-/// can't be measured are not checked.
-pub fn check_space(plan: &[PlannedCopy]) -> Result<()> {
+fn check_space_with(
+    plan: &[PlannedCopy],
+    disk_of: impl Fn(&Path) -> Option<String>,
+    available_space: impl Fn(&Path) -> Option<u64>,
+) -> Result<()> {
     let mut need: BTreeMap<&Path, u64> = BTreeMap::new();
     for pc in plan {
         let len = std::fs::metadata(&pc.src).map(|m| m.len()).unwrap_or(0);
@@ -311,7 +365,12 @@ pub fn check_space(plan: &[PlannedCopy]) -> Result<()> {
             *need.entry(&pc.root).or_default() += len;
         }
     }
+    let mut disks: BTreeMap<String, (&Path, u64)> = BTreeMap::new();
     for (root, needed) in need {
+        let disk = disk_of(root).unwrap_or_else(|| root.to_string_lossy().into_owned());
+        disks.entry(disk).or_insert((root, 0)).1 += needed;
+    }
+    for (root, needed) in disks.into_values() {
         if let Some(available) = available_space(root) {
             if needed > available {
                 return Err(Error::NoSpace { dest: root.to_path_buf(), needed, available });
@@ -335,7 +394,15 @@ enum Resolved {
 /// the first name that no other source claimed this run and that is either free (→ `Write`)
 /// or holds a byte-identical file (→ `Skip`). A different file — or a name another source
 /// already took, even with matching bytes — is stepped over, never overwritten or shared.
-fn resolve_target(pc: &PlannedCopy, src_len: u64, claimed: &HashSet<PathBuf>) -> Resolved {
+///
+/// Only a name that is really absent is free. When the look at it fails (no access, a share
+/// that went away), nobody knows what is there, so the copy fails. `look` is `fs::metadata`.
+fn resolve_target(
+    pc: &PlannedCopy,
+    src_len: u64,
+    claimed: &HashSet<PathBuf>,
+    look: impl Fn(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> std::io::Result<Resolved> {
     let base = pc.dest_path.file_name().map(PathBuf::from).unwrap_or_default();
     let mut k = 0usize;
     loop {
@@ -350,10 +417,11 @@ fn resolve_target(pc: &PlannedCopy, src_len: u64, claimed: &HashSet<PathBuf>) ->
             k += 1;
             continue;
         }
-        match std::fs::metadata(&cand) {
-            Err(_) => return Resolved::Write(cand), // free slot
+        match look(&cand) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Resolved::Write(cand)), // free slot
+            Err(e) => return Err(e),
             Ok(m) if m.len() == src_len && files_equal(&pc.src, &cand, src_len) => {
-                return Resolved::Skip(cand); // identical file already imported here
+                return Ok(Resolved::Skip(cand)); // identical file already imported here
             }
             Ok(_) => k += 1, // a different file holds this name → try the next
         }
@@ -375,7 +443,10 @@ pub fn run_ingest(plan: &[PlannedCopy], mut on_progress: impl FnMut(usize, usize
     for (i, pc) in plan.iter().enumerate() {
         on_progress(i, total);
         let src_len = match std::fs::metadata(&pc.src) {
-            Ok(m) => m.len(),
+            Ok(m) => {
+                report.stamps.insert(pc.src.clone(), Stamp::from(&m));
+                m.len()
+            }
             Err(e) => {
                 report.failed.push(FailedCopy { src: pc.src.clone(), error: e.to_string() });
                 continue;
@@ -386,14 +457,18 @@ pub fn run_ingest(plan: &[PlannedCopy], mut on_progress: impl FnMut(usize, usize
         // *this* source's bytes are already there, else copy to the first free name. Never
         // overwrites a different file, and never lets two distinct sources share one name —
         // the safety net for {seq} renames and rollover-dir clashes (incl. identical bytes).
-        let dest_path = match resolve_target(pc, src_len, &claimed) {
-            Resolved::Skip(p) => {
+        let dest_path = match resolve_target(pc, src_len, &claimed, |p| std::fs::metadata(p)) {
+            Err(e) => {
+                report.failed.push(FailedCopy { src: pc.src.clone(), error: e.to_string() });
+                continue;
+            }
+            Ok(Resolved::Skip(p)) => {
                 claimed.insert(p);
                 report.skipped.push(pc.src.clone());
                 folders.insert(pc.folder.clone());
                 continue;
             }
-            Resolved::Write(p) => {
+            Ok(Resolved::Write(p)) => {
                 claimed.insert(p.clone());
                 p
             }
@@ -441,6 +516,12 @@ pub fn cleanup(report: &IngestReport) -> Result<CleanupReport> {
     }
     let mut out = CleanupReport::default();
     for src in report.deletable_sources() {
+        // The answer to "erase?" can come much later, with new photos under the same names.
+        if src.exists() && !report.stamps.get(src).is_some_and(|s| s.matches(src)) {
+            let error = "changed since it was copied, so it was kept".to_string();
+            out.failed.push(FailedCopy { src: src.clone(), error });
+            continue;
+        }
         match std::fs::remove_file(src) {
             Ok(()) => out.deleted.push(src.clone()),
             Err(e) => out.failed.push(FailedCopy { src: src.clone(), error: e.to_string() }),
@@ -473,6 +554,7 @@ fn eject_backend(volume_root: &Path) -> Result<bool> {
 
 #[cfg(target_os = "windows")]
 fn eject_backend(volume_root: &Path) -> Result<bool> {
+    use std::os::windows::process::CommandExt;
     // `E:\` → `E:` — the COM verb wants the bare drive letter.
     let letter = volume_root
         .to_string_lossy()
@@ -480,8 +562,10 @@ fn eject_backend(volume_root: &Path) -> Result<bool> {
         .to_string();
     let script = crate::windows::eject_script(&letter)
         .ok_or_else(|| Error::EjectFailed(volume_root.to_path_buf()))?;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000; // or a console flashes
     let status = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if status.success() {
         Ok(true)
@@ -498,41 +582,64 @@ fn eject_backend(_volume_root: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    /// Fresh unique temp dir, removed on drop. std-only so core keeps zero dev-deps.
-    struct TempDir(PathBuf);
-    impl TempDir {
-        fn new() -> Self {
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "fileflow-test-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            TempDir(dir)
-        }
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 
     // The public ingest/cleanup pipeline is covered by tests/core_tests.rs; this module
     // only tests what's private to this file.
     #[test]
     fn dest_inside_card_is_refused() {
-        let card = TempDir::new();
+        let card = tempfile::tempdir().unwrap();
         let inner = card.path().join("inner");
         std::fs::create_dir_all(&inner).unwrap();
         assert!(matches!(
             check_dest(&inner, card.path()),
             Err(Error::DestInsideCard(_))
         ));
+    }
+
+    #[test]
+    fn destinations_on_one_disk_share_its_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a.arw");
+        std::fs::write(&src, [0; 60]).unwrap();
+        let to = |root: &str| PlannedCopy {
+            src: src.clone(),
+            root: root.into(),
+            folder: String::new(),
+            dest_dir: root.into(),
+            dest_path: Path::new(root).join("a.arw"),
+        };
+        let plan = [to("/one/photos"), to("/one/backup")];
+        let one_disk = |_: &Path| Some("one".to_string());
+        let own_disk = |p: &Path| Some(p.display().to_string());
+        assert!(matches!(
+            check_space_with(&plan, one_disk, |_| Some(100)),
+            Err(Error::NoSpace { needed: 120, available: 100, .. })
+        ));
+        assert!(check_space_with(&plan, one_disk, |_| Some(120)).is_ok());
+        assert!(check_space_with(&plan, own_disk, |_| Some(100)).is_ok());
+        assert!(check_space_with(&plan, |_| None, |_| Some(100)).is_ok(), "unknown disks count apart");
+
+        // The real answer: two folders of one disk have the same one.
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        assert!(disk_of(dir.path()).is_some());
+        assert_eq!(disk_of(dir.path()), disk_of(&sub));
+        assert_eq!(disk_of(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn only_an_absent_name_is_free() {
+        use std::io::ErrorKind;
+        let dir = tempfile::tempdir().unwrap();
+        let pc = PlannedCopy {
+            src: dir.path().join("a.arw"),
+            root: dir.path().into(),
+            folder: String::new(),
+            dest_dir: dir.path().into(),
+            dest_path: dir.path().join("a.arw"),
+        };
+        let resolve = |kind: ErrorKind| resolve_target(&pc, 1, &HashSet::new(), |_| Err(kind.into()));
+        assert!(matches!(resolve(ErrorKind::NotFound), Ok(Resolved::Write(p)) if p == pc.dest_path));
+        assert!(matches!(resolve(ErrorKind::PermissionDenied), Err(e) if e.kind() == ErrorKind::PermissionDenied));
     }
 }

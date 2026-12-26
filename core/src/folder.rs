@@ -2,12 +2,12 @@
 //! dated destination — the card-ingest idea, triggered by a plain folder.
 
 use crate::config::{Destination, FolderRule};
-use crate::ingest::{expand, is_writable_dir};
+use crate::ingest::{canon, expand, is_writable_dir};
 use crate::photos::scan_folder_deep;
-use crate::util::{move_file, NameFilter};
+use crate::util::{move_file, NameFilter, Stamp, same_file};
 use crate::{layout, Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,6 +41,23 @@ pub fn skip_dirs(rule: &FolderRule) -> Vec<PathBuf> {
     if dir.trim().is_empty() { Vec::new() } else { vec![expand(dir)] }
 }
 
+/// The rule's own destination or archive when it lies inside the watch folder, in each form
+/// that a file event can name it (as typed, under the watch folder as typed, links resolved).
+/// What happens in there is never new work.
+pub fn nested_output(rule: &FolderRule) -> Vec<PathBuf> {
+    let watch = expand(&rule.watch);
+    let real_watch = canon(&watch);
+    skip_dirs(rule)
+        .into_iter()
+        .filter_map(|dir| {
+            let real = canon(&dir);
+            let inside = real.strip_prefix(&real_watch).ok()?.to_path_buf();
+            (!inside.as_os_str().is_empty()).then(|| vec![watch.join(inside), dir, real])
+        })
+        .flatten()
+        .collect()
+}
+
 /// Move matching files from the watch folder into `dest/{layout}/…`.
 ///
 /// The destination root must already exist — we only create dated subfolders under
@@ -48,18 +65,19 @@ pub fn skip_dirs(rule: &FolderRule) -> Vec<PathBuf> {
 /// stub; same rule as card ingest). The scan is top-level only unless the rule is
 /// `recursive`; either way the destination folder itself is never scanned.
 ///
-/// `ignore` holds paths to leave alone (files the user just put back with an undo).
+/// `ignore` holds files to leave alone, because the user just put them back with an undo. A
+/// new or changed file under such a name is handled like any other.
 /// `on_progress(done, total)` reports per-file progress (see [`crate::ingest::run_ingest`]).
 pub fn run_folder_move(
     rule: &FolderRule,
-    ignore: &HashSet<PathBuf>,
+    ignore: &HashMap<PathBuf, Stamp>,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<MoveReport> {
     let Destination::Folder { dest, layout } = &rule.target else {
         return Ok(MoveReport::default()); // not a folder-move rule — nothing to do
     };
     let dest_root = expand(dest);
-    if !is_writable_dir(&dest_root) {
+    if !dest_root.is_dir() {
         return Err(Error::DestUnavailable(dest_root));
     }
     let src = expand(&rule.watch);
@@ -68,8 +86,16 @@ pub fn run_folder_move(
     let filter = NameFilter::compile_or_deny(&rule.include, &rule.exclude);
     let files: Vec<PathBuf> = scan_folder_deep(&src, &rule.extensions, &filter, rule.recursive, &skip_dirs(rule))
         .into_iter()
-        .filter(|f| !ignore.contains(f))
+        .filter(|f| !ignore.get(f).is_some_and(|put_back| put_back.matches(f)))
         .collect();
+    if files.is_empty() {
+        return Ok(report);
+    }
+    // Only now: this check writes a file, and when a watcher sees that (the destination of
+    // another rule on the same folder), a check without work would cause the next one, for ever.
+    if !is_writable_dir(&dest_root) {
+        return Err(Error::DestUnavailable(dest_root));
+    }
     let total = files.len();
     for (i, f) in files.iter().enumerate() {
         on_progress(i, total);
@@ -80,6 +106,7 @@ pub fn run_folder_move(
         };
         let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
         match move_file(f, &dir.join(name)) {
+            Ok(dest) if same_file(&dest, f) => {} // it was already where it belongs
             Ok(dest) => {
                 report.bytes += len;
                 report.moved.push(Moved { src: f.clone(), dest });

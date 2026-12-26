@@ -1,44 +1,43 @@
 // Devices: watcher status, mounted volumes, and manual import/eject actions.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
 import type { Config, MountedCard } from "../api";
-import type { NamingReq } from "../components/NamingForm";
 
 export function StatusView({
   config,
-  onNeedNames,
-  onImported,
+  reading,
+  onImportDrive,
 }: {
   config: Config;
-  onNeedNames: (r: NamingReq) => void;
-  onImported: () => void;
+  reading?: string; // lowercase ID of the drive whose dates are being read
+  onImportDrive: (uuid: string, label: string, askNames: boolean) => Promise<void>;
 }) {
-  const [cards, setCards] = useState<MountedCard[]>([]);
+  const [cards, setCards] = useState<MountedCard[] | null>(null); // null: not read yet
+  const lastRefresh = useRef(0);
   const [paused, setPaused] = useState(false);
 
   const refresh = () => {
-    api.listMountedCards().then(setCards);
+    // Two refreshes can answer out of order; only the last one counts.
+    const id = ++lastRefresh.current;
+    api.listMountedCards().then((c) => id === lastRefresh.current && setCards(c));
     api.getPaused().then(setPaused);
   };
   useEffect(() => {
     refresh();
-    const u = listen<boolean>("paused-changed", (e) => setPaused(e.payload));
+    const unlisten = [
+      listen<boolean>("paused-changed", (e) => setPaused(e.payload)),
+      listen("drives-changed", refresh),
+    ];
     return () => {
-      u.then((f) => f());
+      unlisten.forEach((u) => u.then((f) => f()));
     };
   }, []);
 
   async function importNow(uuid: string) {
     const rule = config.card.find((c) => c.uuid.toLowerCase() === uuid.toLowerCase());
     try {
-      if (rule?.prompt_name) {
-        const dates = await api.prepareIngest(uuid);
-        onNeedNames({ kind: "card", uuid, label: rule.label, dates });
-      } else {
-        await api.runIngestNow(uuid, {});
-        onImported();
-      }
+      await onImportDrive(uuid, rule?.label ?? "", rule?.prompt_name ?? false);
     } catch (e) {
       alert(String(e));
     }
@@ -57,7 +56,7 @@ export function StatusView({
     <section>
       <header className="view-head">
         <div>
-          <h2>Status</h2>
+          <h2>Devices</h2>
           <p className="subtitle">
             Watchers run in the background. Connect a drive or drop a Lightroom export to start an import.
           </p>
@@ -78,14 +77,15 @@ export function StatusView({
       <p className={paused ? "badge warn" : "badge ok"}>Watchers {paused ? "paused" : "active"}</p>
 
       <h3>Mounted volumes</h3>
-      {cards.length === 0 && (
+      {cards === null && <p className="muted" role="status">Looking for drives…</p>}
+      {cards?.length === 0 && (
         <div className="empty">
           <p>No volumes detected.</p>
           <p className="hint">Connect a drive, or add a rule under External Drive.</p>
         </div>
       )}
       <ul className="list">
-        {cards.map((c) => (
+        {cards?.map((c) => (
           <li key={c.path} className="row spread">
             <span>
               {c.label}{" "}
@@ -97,7 +97,11 @@ export function StatusView({
             </span>
             <span className="row">
               {c.matched && c.uuid && <button onClick={() => importNow(c.uuid!)}>Import now</button>}
-              {c.ejectable && <button onClick={() => ejectNow(c.path)}>Eject</button>}
+              {c.ejectable && (
+                <button disabled={!!c.uuid && c.uuid.toLowerCase() === reading} onClick={() => ejectNow(c.path)}>
+                  Eject
+                </button>
+              )}
             </span>
           </li>
         ))}

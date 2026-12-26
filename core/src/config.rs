@@ -2,6 +2,7 @@
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -17,6 +18,10 @@ pub struct Config {
 /// A watched folder and what to do with new files that land in it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderRule {
+    /// Joins the rule to its history and its undo. It never changes, whatever else in the rule
+    /// does. Blank only in a file from an older version: see [`Config::fill_ids`].
+    #[serde(default)]
+    pub id: String,
     #[serde(default)]
     pub label: String,
     pub watch: String,
@@ -32,7 +37,7 @@ pub struct FolderRule {
     #[serde(default)]
     pub exclude: String,
     /// Also handle files in subfolders of `watch` (the destination/archive folder is
-    /// always skipped, so a nested destination never re-triggers itself).
+    /// always skipped, so a run never moves its own output again).
     #[serde(default)]
     pub recursive: bool,
     /// Destination. Flattened so `kind` and its fields sit at the rule's top level
@@ -50,7 +55,7 @@ impl FolderRule {
 
 /// Where a folder rule's new files go. The `kind` tag (`folder` | `photos`) selects
 /// the variant, and only that variant's fields are (de)serialized.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Destination {
     /// Move files into `dest/{layout}/…`.
@@ -118,10 +123,8 @@ pub struct CardRule {
     pub exclude: String,
     /// Per-extension destination overrides (RAW→A, JPG→B). Tried in order, first match
     /// wins; files matching no route fall back to the rule's own `dest`/`layout`.
-    /// Empty = a single destination. Must stay the LAST field: it serializes as an
-    /// array-of-tables (`[[card.routes]]`) and the `toml` serializer needs every scalar
-    /// key emitted before it. (No serde rename — the field name is the wire key the TS
-    /// IPC layer reads, so TOML and JSON must agree on `routes`.)
+    /// Empty = a single destination. (No serde rename — the field name is the wire key
+    /// the TS IPC layer reads, so TOML and JSON must agree on `routes`.)
     #[serde(default)]
     pub routes: Vec<Route>,
     /// Optional second destination (3-2-1 backup): every file is also copied and
@@ -325,6 +328,26 @@ fn default_log_level() -> String {
 }
 
 impl Config {
+    /// Give an id to each folder rule that has none or the id of an earlier rule. The first
+    /// rule on a watch folder gets the folder itself, which is how older versions knew it, so
+    /// its history stays joined. True when something changed.
+    pub fn fill_ids(&mut self) -> bool {
+        let mut taken: HashSet<String> = self.folders.iter().map(|f| f.id.clone()).collect();
+        let mut seen = HashSet::new();
+        let mut changed = false;
+        for f in &mut self.folders {
+            if f.id.is_empty() || seen.contains(&f.id) {
+                let numbered = (2..).map(|n| format!("{}#{n}", f.watch));
+                let free = std::iter::once(f.watch.clone()).chain(numbered).find(|id| !id.is_empty() && !taken.contains(id));
+                f.id = free.unwrap_or_default();
+                taken.insert(f.id.clone());
+                changed = true;
+            }
+            seen.insert(f.id.clone());
+        }
+        changed
+    }
+
     /// The drive rule for a volume UUID (case-insensitive — diskutil and users disagree).
     pub fn card(&self, uuid: &str) -> Option<&CardRule> {
         self.cards.iter().find(|c| c.uuid.eq_ignore_ascii_case(uuid))
@@ -345,7 +368,7 @@ impl Config {
             std::fs::create_dir_all(parent)?;
         }
         let text = toml::to_string_pretty(self).map_err(|e| Error::Config(e.to_string()))?;
-        std::fs::write(path, text)?;
+        crate::util::write_atomic(path, text.as_bytes())?;
         Ok(())
     }
 }

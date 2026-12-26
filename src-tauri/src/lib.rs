@@ -1,15 +1,19 @@
 mod commands;
-mod state;
+// `pub` for the tests in tests/.
+pub mod flows;
+mod report;
+mod rule_ids;
+pub mod running;
+pub mod schedule;
+pub mod state;
+mod tray;
 mod volume;
-mod watchers;
+pub mod watchers;
 
-use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, WindowEvent,
-};
+use tauri::{Manager, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-pub(crate) fn show_main(app: &tauri::AppHandle) {
+pub(crate) fn show_main(app: &tauri::AppHandle<impl tauri::Runtime>) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize(); // a minimized window won't come back with show() alone
         let _ = w.show();
@@ -29,8 +33,26 @@ pub(crate) fn apply_window_mode(app: &tauri::AppHandle, cfg: &fileflow_core::con
             tauri::ActivationPolicy::Accessory
         });
     }
-    if let Some(tray) = app.tray_by_id("main-tray") {
+    if let Some(tray) = app.tray_by_id(tray::ID) {
         let _ = tray.set_visible(cfg.show_tray_icon);
+    }
+}
+
+/// File logging to the app log dir (single non-rotating file).
+fn init_logging(app: &tauri::App, log_level: &str) {
+    if let Ok(log_dir) = app.path().app_log_dir() {
+        let _ = std::fs::create_dir_all(&log_dir);
+        let (writer, guard) = tracing_appender::non_blocking(
+            tracing_appender::rolling::never(&log_dir, "fileflow.log"),
+        );
+        let level = log_level.parse::<tracing::Level>().unwrap_or(tracing::Level::INFO);
+        let _ = tracing_subscriber::fmt()
+            .with_writer(writer)
+            .with_ansi(false)
+            .with_max_level(level)
+            .try_init();
+        app.manage(std::sync::Mutex::new(guard)); // keep the flush guard alive
+        tracing::info!("FileFlow started");
     }
 }
 
@@ -53,81 +75,12 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let show = MenuItem::with_id(app, "show", "Open FileFlow", true, None::<&str>)?;
-            let pause =
-                MenuItem::with_id(app, "toggle_pause", "Pause / Resume watchers", true, None::<&str>)?;
-            let reveal_last =
-                MenuItem::with_id(app, "reveal_last", "Show last destination", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            // Apple Photos only exists on macOS; don't offer the import elsewhere.
-            #[cfg(target_os = "macos")]
-            let menu = {
-                let import_lr =
-                    MenuItem::with_id(app, "import_lr", "Import to Photos now", true, None::<&str>)?;
-                Menu::with_items(app, &[&show, &reveal_last, &import_lr, &pause, &sep, &quit])?
-            };
-            #[cfg(not(target_os = "macos"))]
-            let menu = Menu::with_items(app, &[&show, &reveal_last, &pause, &sep, &quit])?;
+            tray::build(app)?;
 
-            TrayIconBuilder::with_id("main-tray")
-                .icon(tauri::include_image!("icons/tray.png"))
-                .icon_as_template(true)
-                .tooltip("FileFlow")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => show_main(app),
-                    "import_lr" => {
-                        let a = app.clone();
-                        std::thread::spawn(move || {
-                            let folders = a.state::<state::AppState>().snapshot().folders;
-                            for (i, r) in folders.iter().enumerate() {
-                                if r.is_photos() {
-                                    watchers::run_now(&a, i);
-                                }
-                            }
-                        });
-                    }
-                    "toggle_pause" => {
-                        let st = app.state::<state::AppState>();
-                        let now = !st.is_paused();
-                        st.set_paused(now);
-                        let _ = app.emit("paused-changed", now);
-                    }
-                    "reveal_last" => {
-                        // The newest run that put files in a real folder (Photos has none).
-                        let last = app
-                            .state::<state::AppState>()
-                            .recent_runs(500)
-                            .into_iter()
-                            .find(|r| r.ok > 0 && r.flow != "photos");
-                        match last {
-                            Some(r) => {
-                                let _ = commands::reveal_in_finder(r.dest);
-                            }
-                            None => show_main(app),
-                        }
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        show_main(tray.app_handle());
-                    }
-                })
-                .build(app)?;
-
-            // App state: load persisted config (missing file → defaults).
+            // App state: load what is beside the config (missing file → defaults).
             let config_path = app.path().app_config_dir()?.join("config.toml");
-            let mut config = fileflow_core::config::Config::load(&config_path).unwrap_or_default();
-            config.app.ensure_reachable();
+            let (state, problems) = state::AppState::open(config_path);
+            let config = state.snapshot();
 
             // Apply the Dock/menu-bar visibility now that the tray exists.
             apply_window_mode(app.handle(), &config.app);
@@ -138,27 +91,15 @@ pub fn run() {
                 show_main(app.handle());
             }
 
-            // File logging to the app log dir (single non-rotating file).
-            if let Ok(log_dir) = app.path().app_log_dir() {
-                let _ = std::fs::create_dir_all(&log_dir);
-                let (writer, guard) = tracing_appender::non_blocking(
-                    tracing_appender::rolling::never(&log_dir, "fileflow.log"),
-                );
-                let level = config
-                    .app
-                    .log_level
-                    .parse::<tracing::Level>()
-                    .unwrap_or(tracing::Level::INFO);
-                let _ = tracing_subscriber::fmt()
-                    .with_writer(writer)
-                    .with_ansi(false)
-                    .with_max_level(level)
-                    .try_init();
-                app.manage(std::sync::Mutex::new(guard)); // keep the flush guard alive
-                tracing::info!("FileFlow started");
-            }
+            init_logging(app, &config.app.log_level);
 
-            app.manage(state::AppState::new(config, config_path));
+            app.manage(state);
+            if !problems.is_empty() {
+                // A box, not only a line in the log: without its rules the app does nothing.
+                let text = problems.join("\n\n");
+                report::emit_activity(app.handle(), "settings", &text);
+                app.dialog().message(text).title("FileFlow").kind(MessageDialogKind::Warning).show(|_| {});
+            }
 
             // File-system watchers: card ingest (/Volumes) + per-rule folder watchers.
             watchers::start(app)?;

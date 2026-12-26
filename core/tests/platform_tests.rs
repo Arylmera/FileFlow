@@ -1,9 +1,10 @@
 //! Cross-platform behaviour: `~` expansion, Windows volume discovery (pure parsing of
 //! PowerShell output), Windows eject/reveal command building, and Windows-safe names.
 //!
-//! Everything here is pure, so these tests run on every platform — the Windows code
+//! All but one test here are pure, so they run on every platform — the Windows code
 //! paths are exercised without needing a Windows host.
 
+use fileflow_core::windows::drive_name;
 use fileflow_core::ingest::expand_with_home;
 use fileflow_core::layout;
 use fileflow_core::windows::{
@@ -83,6 +84,24 @@ fn parses_a_single_volume_object() {
     assert_eq!(vols[0].drive_letter.as_deref(), Some("D:"));
 }
 
+/// The real PowerShell, with a made-up drive in the place of the question to the system.
+#[cfg(windows)]
+#[test]
+fn a_drive_label_keeps_its_accents() {
+    use std::os::windows::process::CommandExt;
+    let command = fileflow_core::windows::LIST_VOLUMES_COMMAND;
+    let fake = "[pscustomobject]@{ DriveLetter = 'Q:'; DeviceID = ''; Label = 'CAM' + [char]0xC9 + 'RA ' + [char]0x5199; DriveType = 2 }";
+    let faked = command.replace("Get-CimInstance -ClassName Win32_Volume", fake);
+    assert!(faked.contains(fake) && !faked.contains("CimInstance"));
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &faked])
+        .creation_flags(0x0800_0000) // no window, as in the app
+        .output()
+        .unwrap();
+    let volumes = parse_win32_volumes(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(volumes[0].label.as_deref(), Some("CAM\u{c9}RA \u{5199}"));
+}
+
 #[test]
 fn volume_without_a_letter_has_no_mount_root() {
     // Recovery/EFI partitions surface with DriveLetter = null; they must be kept
@@ -106,6 +125,13 @@ fn unknown_drive_type_maps_to_other() {
     assert_eq!(parse_win32_volumes(json).unwrap()[0].kind, DriveKind::Other);
 }
 
+#[test]
+fn a_drive_without_a_label_is_called_by_its_letter() {
+    assert_eq!(drive_name("CANON", r"E:\"), "CANON");
+    assert_eq!(drive_name("", r"E:\"), "E:");
+    assert_eq!(drive_name("  ", r"E:\"), "E:");
+}
+
 // --- eject / reveal command building ----------------------------------------
 
 #[test]
@@ -126,7 +152,13 @@ fn eject_script_rejects_anything_but_a_drive_letter() {
 
 #[test]
 fn explorer_select_arg_wraps_the_path() {
-    assert_eq!(explorer_select_arg(r"C:\Users\g\Pictures\a.jpg"), r"/select,C:\Users\g\Pictures\a.jpg");
+    let arg = |path: &str| explorer_select_arg(path);
+    assert_eq!(arg(r"C:\Users\g\a.jpg").unwrap(), r#"/select,"C:\Users\g\a.jpg""#);
+    // "~/Pictures/In, out" after the home folder is filled in: both kinds of slash.
+    let home = fileflow_core::ingest::expand_with_home("~/Pictures/In, out", Some(r"C:\Users\g"));
+    assert_eq!(arg(home.to_str().unwrap()).unwrap(), r#"/select,"C:\Users\g\Pictures\In, out""#);
+    assert_eq!(arg("//nas/Photos").unwrap(), r#"/select,"\\nas\Photos""#);
+    assert_eq!(arg(r#"C:\a" /root,"C:\b"#), None);
 }
 
 // --- Windows-safe folder / file names ----------------------------------------
@@ -172,6 +204,7 @@ fn photos_import_is_unsupported_off_macos() {
         &[std::path::PathBuf::from("x.jpg")],
         &AlbumTarget::Library,
         true,
+        fileflow_core::photos::run_osascript,
     )
     .unwrap_err();
     assert!(matches!(err, fileflow_core::Error::PhotosUnsupported));

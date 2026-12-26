@@ -15,13 +15,6 @@ pub enum Error {
     #[error("cleanup blocked: {0} file(s) failed; card left untouched")]
     CleanupBlocked(usize),
 
-    #[error("failed to delete source {path}: {source}")]
-    Delete {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
     /// Pre-flight: the new files don't fit at the destination, so nothing was copied.
     #[error("not enough space at {dest}: need {}, {} free", crate::util::fmt_bytes(*needed), crate::util::fmt_bytes(*available))]
     NoSpace { dest: PathBuf, needed: u64, available: u64 },

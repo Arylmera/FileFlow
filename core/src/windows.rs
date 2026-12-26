@@ -58,7 +58,9 @@ pub fn drives_from_bitmask(mask: u32) -> Vec<char> {
 }
 
 /// The PowerShell command whose output [`parse_win32_volumes`] understands.
-pub const LIST_VOLUMES_COMMAND: &str = "Get-CimInstance -ClassName Win32_Volume | Select-Object DriveLetter, DeviceID, Label, DriveType | ConvertTo-Json -Compress";
+/// It asks for UTF-8 first: by default PowerShell writes to a pipe in the old DOS code page,
+/// which damages a label such as "CAMÉRA".
+pub const LIST_VOLUMES_COMMAND: &str = "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; Get-CimInstance -ClassName Win32_Volume | Select-Object DriveLetter, DeviceID, Label, DriveType | ConvertTo-Json -Compress";
 
 /// Extract the GUID from a `\\?\Volume{GUID}\` device path.
 fn guid_of(device_id: &str) -> Option<String> {
@@ -89,6 +91,14 @@ pub fn parse_win32_volumes(json: &str) -> Result<Vec<WinVolume>, String> {
         .collect())
 }
 
+/// How to call the drive at `root` (`E:\`): by its label, or by its letter when it has none.
+pub fn drive_name(label: &str, root: &str) -> String {
+    match label.trim() {
+        "" => root.trim_end_matches(['\\', '/']).to_string(),
+        label => label.to_string(),
+    }
+}
+
 /// PowerShell script that ejects the drive at `letter` (`E:`) via the Shell.Application
 /// COM object — the same mechanism as Explorer's Eject menu item, so it flushes and
 /// dismounts safely. Returns `None` unless `letter` is exactly one ASCII letter + `:`,
@@ -103,9 +113,11 @@ pub fn eject_script(letter: &str) -> Option<String> {
     ))
 }
 
-/// The single argument Explorer expects to open a folder with `path` selected.
-pub fn explorer_select_arg(path: &str) -> String {
-    format!("/select,{path}")
+/// The arguments that make Explorer open a folder with `path` selected, as raw text: Explorer
+/// has its own rules for quotes. It knows only `\\`, and for a path it can't read it opens some
+/// other folder without a word. `None` for a path with a quote, which no Windows path has.
+pub fn explorer_select_arg(path: &str) -> Option<String> {
+    (!path.contains('"')).then(|| format!("/select,\"{}\"", path.replace('/', "\\")))
 }
 
 /// Names Windows reserves at any extension (CON.txt is as invalid as CON).

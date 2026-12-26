@@ -373,7 +373,7 @@ fn cleanup_blocked_leaves_card_untouched() {
         skipped: vec![],
         folders: vec![],
         failed: vec![FailedCopy { src: PathBuf::from("/nope/b.arw"), error: "boom".into() }],
-        bytes: 0,
+        ..Default::default()
     };
     assert!(cleanup(&report).is_err(), "any failure blocks cleanup");
     assert!(src.exists(), "no source deleted when the set is not fully clean");
@@ -383,20 +383,21 @@ fn cleanup_blocked_leaves_card_untouched() {
 fn photos_script_sets_skip_flag_and_escapes() {
     let files = vec![PathBuf::from("/a/b c.jpg")];
     let yes = build_import_script(&files, Some("My \"Album\""), true);
-    assert!(yes.contains("skip check duplicates true"));
+    // "skip check" skips the check: to leave duplicates out, the check must run.
+    assert!(yes.contains("skip check duplicates false"));
     assert!(yes.contains(r#"album "My \"Album\"""#), "album name escaped");
     assert!(yes.contains(r#"POSIX file "/a/b c.jpg""#));
 
     let no = build_import_script(&files, Some("Lightroom"), false);
-    assert!(no.contains("skip check duplicates false"));
+    assert!(no.contains("skip check duplicates true"));
 }
 
 #[test]
 fn photos_library_script_has_no_album() {
     let files = vec![PathBuf::from("/a/b.jpg")];
     let s = build_import_script(&files, None, true);
-    assert!(s.contains("import {"));
-    assert!(s.contains("skip check duplicates true"));
+    assert!(s.contains("to import {item n of theFiles} skip"), "{s}");
+    assert!(s.contains("skip check duplicates false"));
     assert!(!s.contains("into theAlbum"), "library import must not target an album");
     assert!(!s.contains("make new album"));
 }
@@ -444,13 +445,14 @@ fn after_import_archive_moves_files() {
     write_file(&exp, b"img", DAY_A);
     let archive = dir.path().join("export/_imported");
 
-    after_import(std::slice::from_ref(&exp), AfterImport::Archive, &archive).unwrap();
+    after_import(std::slice::from_ref(&exp), AfterImport::Archive, &archive);
     assert!(!exp.exists(), "source moved out");
     assert!(archive.join("a.jpg").exists(), "file landed in archive");
 }
 
 fn folder_rule(watch: &str, dest: &str) -> FolderRule {
     FolderRule {
+        id: String::new(),
         label: "t".into(),
         watch: watch.into(),
         extensions: vec![],
@@ -692,7 +694,7 @@ fn folder_move_undo_puts_files_back_and_ignore_skips_them() {
     let back = undo_moves(&report.moved);
     assert!(back.failed.is_empty() && a.exists(), "file restored to its source");
 
-    let ignore: std::collections::HashSet<PathBuf> = [a.clone()].into();
+    let ignore = [(a.clone(), fileflow_core::util::Stamp::of(&a).unwrap())].into();
     let again = run_folder_move(&rule, &ignore, |_, _| {}).unwrap();
     assert!(again.moved.is_empty() && a.exists(), "an undone file isn't moved again");
 }
@@ -749,7 +751,8 @@ fn backup_plan_mirrors_into_one_root() {
     write_file(&card.path().join("DCIM/a.arw"), b"a", DAY_A);
     let mut r = rule(&["DCIM"], out.path().to_str().unwrap(), &[]);
     r.routes = vec![Route { extensions: vec!["arw".into()], dest: "/elsewhere".into(), layout: "RAW/{date}".into() }];
-    let plan = fileflow_core::ingest::plan_backup(&r, card.path(), &BTreeMap::new(), backup.path());
+    r.backup_dest = backup.path().to_str().unwrap().into();
+    let (_, plan) = fileflow_core::ingest::plan_with_backup(&r, card.path(), &BTreeMap::new(), out.path());
     assert_eq!(plan[0].dest_path, backup.path().join("RAW").join(day_of(DAY_A)).join("a.arw"));
     fileflow_core::ingest::check_space(&plan).unwrap();
 }
@@ -818,4 +821,249 @@ fn capture_date_comes_from_exif_over_mtime() {
     let plain = dir.path().join("note.jpg");
     write_file(&plain, b"not really a jpeg", DAY_A);
     assert_eq!(layout::capture_of(&plain).unwrap().date, day_of(DAY_A), "no EXIF → mtime");
+}
+
+#[test]
+fn every_destination_is_checked_before_the_card_is_read() {
+    use fileflow_core::ingest::resolve_dest;
+    use fileflow_core::Error;
+    let card = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let on_card = card.path().join("copies");
+    std::fs::create_dir(&on_card).unwrap();
+    let text = |p: &Path| p.to_str().unwrap().to_string();
+    let missing = text(&out.path().join("missing"));
+    let good = rule(&["DCIM"], &text(out.path()), &[]);
+    assert_eq!(resolve_dest(&good, card.path()).unwrap(), out.path());
+
+    // The same two refusals apply to the destination, each route, and the backup.
+    let with = |bad: &str| {
+        let mut dest = good.clone();
+        dest.dest = bad.into();
+        let mut route = good.clone();
+        route.routes = vec![Route::default(), Route { dest: bad.into(), ..Default::default() }];
+        let mut backup = good.clone();
+        backup.backup_dest = bad.into();
+        [dest, route, backup]
+    };
+    for r in with(&missing) {
+        assert!(matches!(resolve_dest(&r, card.path()), Err(Error::DestUnavailable(_))));
+    }
+    for r in with(&text(&on_card)) {
+        assert!(matches!(resolve_dest(&r, card.path()), Err(Error::DestInsideCard(_))));
+    }
+    assert!(!out.path().join("missing").exists(), "a missing root is never created");
+
+    // Spaces are no backup folder, here as in the plan.
+    let mut spaces = good.clone();
+    spaces.backup_dest = "  ".into();
+    assert!(resolve_dest(&spaces, card.path()).is_ok());
+}
+
+#[test]
+fn space_check_adds_up_new_files_and_ignores_present_ones() {
+    use fileflow_core::ingest::{check_space, PlannedCopy};
+    use fileflow_core::util::available_space;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big.bin");
+    let len: u64 = 256 * 1024 * 1024;
+    std::fs::File::create(&src).unwrap().set_len(len).unwrap(); // sized, never written
+    let copy_to = |name: String| PlannedCopy {
+        src: src.clone(),
+        root: dir.path().into(),
+        folder: String::new(),
+        dest_dir: dir.path().into(),
+        dest_path: dir.path().join(name),
+    };
+    check_space(&[copy_to("one.bin".into())]).unwrap();
+    // One copy more than the disk has room for, with a margin for other programs.
+    let copies = available_space(dir.path()).unwrap() * 2 / len + 2;
+    let plan: Vec<_> = (0..copies).map(|i| copy_to(format!("{i}.bin"))).collect();
+    let err = check_space(&plan).unwrap_err();
+    assert!(matches!(err, fileflow_core::Error::NoSpace { needed, .. } if needed == copies * len), "{err}");
+    // The same number of copies that are already there needs no room.
+    let present: Vec<_> = (0..copies).map(|_| copy_to("big.bin".into())).collect();
+    check_space(&present).unwrap();
+}
+
+#[test]
+fn after_import_delete_and_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.jpg");
+    write_file(&f, b"x", DAY_A);
+    after_import(std::slice::from_ref(&f), AfterImport::Leave, dir.path());
+    assert!(f.exists());
+    after_import(std::slice::from_ref(&f), AfterImport::Delete, dir.path());
+    assert!(!f.exists());
+}
+
+#[test]
+fn a_card_rule_with_every_field_set_survives_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut card = rule(&["DCIM"], "~/dest", &["arw"]);
+    card.routes = vec![Route { extensions: vec!["arw".into()], dest: "~/raw".into(), layout: "RAW".into() }];
+    // These two are declared after the `routes` array of tables.
+    card.backup_dest = "~/backup".into();
+    card.raw_jpeg = RawJpeg::SkipJpeg;
+    let cfg = Config { cards: vec![card.clone(), card], ..Default::default() };
+    cfg.save(&path).unwrap();
+    // Debug shows the struct itself, so a field that serde skips is seen as lost.
+    assert_eq!(format!("{:?}", Config::load(&path).unwrap()), format!("{cfg:?}"));
+}
+
+#[test]
+fn writable_checks_of_one_folder_do_not_disturb_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let all_true = std::thread::scope(|s| {
+        let checks: Vec<_> =
+            (0..8).map(|_| s.spawn(|| (0..200).all(|_| fileflow_core::ingest::is_writable_dir(dir.path())))).collect();
+        checks.into_iter().all(|c| c.join().unwrap())
+    });
+    assert!(all_true, "a writable folder was reported as not writable");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a probe file was left");
+}
+
+#[test]
+fn has_dated_files_agrees_with_scan_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rule(&["DCIM"], "/out", &["arw"]);
+    let agree = |expected: bool| {
+        assert_eq!(fileflow_core::ingest::has_dated_files(&r, dir.path()), expected);
+        assert_eq!(!scan_dates(&r, dir.path()).is_empty(), expected);
+    };
+    agree(false); // no source folder
+    write_file(&dir.path().join("DCIM/a.txt"), b"x", DAY_A);
+    agree(false); // nothing the rule wants
+    write_file(&dir.path().join("DCIM/a.arw"), b"x", DAY_A);
+    agree(true);
+}
+
+#[test]
+fn an_atomic_write_that_fails_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fileflow_core::util::write_atomic(&path, b"old").unwrap();
+    fileflow_core::util::write_atomic(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+
+    // The target can't be replaced: the error comes back and no temporary file stays.
+    let blocked = dir.path().join("blocked");
+    std::fs::create_dir_all(blocked.join("x")).unwrap();
+    assert!(fileflow_core::util::write_atomic(&blocked, b"new").is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn cleanup_keeps_a_file_that_changed_since_it_was_copied() {
+    let (card, dest) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (same, new) = (card.path().join("DCIM/a.arw"), card.path().join("DCIM/b.arw"));
+    write_file(&same, b"first", 1_718_000_000);
+    write_file(&new, b"first", 1_718_000_000);
+    let plan = plan_ingest(&rule(&["DCIM"], "/", &[]), card.path(), &BTreeMap::new(), dest.path());
+    let report = run_ingest(&plan, |_, _| {});
+    assert_eq!(report.copied.len(), 2);
+
+    // The card went back to the camera, which used a name again for a photo of the same size.
+    write_file(&new, b"other", 1_718_090_000);
+    let done = cleanup(&report).unwrap();
+    assert_eq!(done.deleted, vec![same]);
+    assert_eq!(done.failed.len(), 1);
+    assert_eq!(std::fs::read(&new).unwrap(), b"other");
+}
+
+#[test]
+fn only_a_clear_answer_of_photos_counts_as_imported() {
+    use fileflow_core::photos::{import_to_photos, AlbumTarget};
+    let files: Vec<PathBuf> = (1..=7).map(|n| PathBuf::from(format!("/in/{n}.jpg"))).collect();
+    // 1 imported, 2 a duplicate, 3 refused, 4 and 5 gave no result, 6 is garbled, 7 has no line.
+    let answers = "1 ok\n2 none\n3 error -43 File not found\n4 error -2753 no value\n5 error -2763 no result\n6 okay\n\n";
+    let library = AlbumTarget::Library;
+    let rep = import_to_photos(&files, &library, true, |script| {
+        assert!(script.contains("if errorCode is -1743 then error"), "a refusal must stop the script");
+        Ok(answers.to_string())
+    })
+    .unwrap();
+    assert_eq!(rep.imported, files[..1]);
+    assert_eq!(rep.failed, [(files[2].clone(), "-43 File not found".to_string())]);
+    assert_eq!(rep.unconfirmed, [&files[1..2], &files[3..]].concat());
+    assert_eq!(rep.left_out, files[1..2], "only `none` says so: the others are in doubt");
+
+    let silent = import_to_photos(&files, &library, true, |_| Ok(String::new())).unwrap();
+    assert!(silent.imported.is_empty() && silent.unconfirmed.len() == 7 && silent.left_out.is_empty(), "no answer confirms nothing");
+}
+
+#[test]
+fn an_album_that_fails_does_not_undo_the_others() {
+    use fileflow_core::photos::{import_to_photos, AlbumTarget};
+    use fileflow_core::Error;
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = [DAY_A, DAY_B].iter().map(|day| dir.path().join(format!("{day}.jpg"))).collect();
+    write_file(&files[0], b"x", DAY_A);
+    write_file(&files[1], b"x", DAY_B);
+    let by_date = AlbumTarget::Template { template: "{date}".into(), names: BTreeMap::new() };
+
+    // Either album can be the bad one: the other keeps its result.
+    for bad in 0..2 {
+        let mut calls = 0;
+        let rep = import_to_photos(&files, &by_date, true, |script| {
+            calls += 1;
+            if script.contains(&format!("{}", files[bad].display()).replace('\\', "\\\\")) {
+                return Err(Error::Osascript("album is locked".into()));
+            }
+            Ok("1 ok\n".into())
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(rep.imported, [files[1 - bad].clone()]);
+        assert_eq!(rep.failed.len(), 1);
+        assert_eq!(rep.failed[0].0, files[bad]);
+        assert!(rep.failed[0].1.contains("album is locked"));
+    }
+
+    // Nothing got through: that is an error, and a missing permission is asked for only once.
+    let mut calls = 0;
+    let refused = import_to_photos(&files, &by_date, true, |_| {
+        calls += 1;
+        Err(Error::PhotosNotAuthorized)
+    });
+    assert!(matches!(refused, Err(Error::PhotosNotAuthorized)));
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_file_that_cannot_be_cleaned_up_does_not_stop_the_others() {
+    for action in [AfterImport::Delete, AfterImport::Archive] {
+        let dir = tempfile::tempdir().unwrap();
+        let (gone, last) = (dir.path().join("in/gone.jpg"), dir.path().join("in/last.jpg"));
+        write_file(&last, b"x", DAY_A);
+        let kept = after_import(&[gone.clone(), last.clone()], action, &dir.path().join("archive"));
+        assert_eq!(kept.iter().map(|f| &f.src).collect::<Vec<_>>(), [&gone]);
+        assert!(!kept[0].error.is_empty());
+        assert!(!last.exists(), "the next file is still handled");
+    }
+}
+
+#[test]
+fn a_destination_around_the_watch_folder_does_not_hide_its_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    let watch = dir.path().join("in");
+    write_file(&watch.join("a.txt"), b"a", DAY_A);
+    write_file(&watch.join("sub/b.txt"), b"b", DAY_A);
+    let mut rule = folder_rule(watch.to_str().unwrap(), dir.path().to_str().unwrap());
+    rule.recursive = true;
+    let done = run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap();
+    assert_eq!((done.moved.len(), done.failed.len()), (2, 0));
+
+    // A layout that leads back into the watch folder: a file that is there already stays, and
+    // is not counted as moved again and again.
+    rule.target = fileflow_core::config::Destination::Folder { dest: dir.path().to_str().unwrap().into(), layout: "in/{year}".into() };
+    write_file(&watch.join("c.txt"), b"c", DAY_A);
+    assert_eq!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.len(), 1);
+    assert!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.is_empty());
+
+    // Also when the destination is written in another way.
+    let roundabout = watch.join("..").display().to_string();
+    rule.target = fileflow_core::config::Destination::Folder { dest: roundabout, layout: "in/{year}".into() };
+    assert!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.is_empty());
 }

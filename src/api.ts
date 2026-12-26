@@ -57,6 +57,7 @@ export interface AppSettings {
 // A watched-folder rule: move new files to a folder (`kind: "folder"`) or import
 // them into Photos (`kind: "photos"`). Fields not used by a kind are ignored.
 export interface FolderRule {
+  id: string; // joins the rule to its runs and its undo; never changes
   label: string;
   watch: string;
   kind: FolderKind;
@@ -86,6 +87,9 @@ export interface Config {
   app: AppSettings;
 }
 
+/** Changed fields, or a function of the current config for an answer that arrives late. */
+export type ConfigPatch = Partial<Config> | ((current: Config) => Partial<Config>);
+
 export interface DateGroup {
   date: string;
   year: string;
@@ -111,7 +115,7 @@ export interface ActivityEntry {
 export interface RunRecord {
   ts: string; // RFC3339
   flow: string; // "drive" | "folder" | "photos"
-  rule_key: string; // "card:{uuid}" | "folder:{watch}"
+  rule_key: string; // "card:{uuid}" | "folder:{id}"
   label: string;
   source: string;
   dest: string;
@@ -155,6 +159,7 @@ export interface DrivePending {
   files: number; // what an erase would remove
   ask_erase: boolean;
   ask_eject: boolean;
+  problem: string; // why the question is asked again; blank the first time
 }
 
 export interface Progress {
@@ -200,8 +205,12 @@ const folderDefaults = {
   name_mode: "per_date" as NameMode,
 };
 
+/** An id that no other rule has. The backend replaces a double one all the same. */
+const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
 export function newFolder(): FolderRule {
   return {
+    id: newId(),
     label: "",
     watch: "",
     kind: "folder",
@@ -214,6 +223,7 @@ export function newFolder(): FolderRule {
 
 export function newPhotosFolder(): FolderRule {
   return {
+    id: newId(),
     label: "",
     watch: "",
     kind: "photos",
@@ -236,7 +246,7 @@ export function newCard(): CardRule {
     name_mode: "per_date",
     cleanup: "ask",
     eject: "never",
-    extensions: ["arw", "jpg"],
+    extensions: [], // every type, as the README says
     include: "",
     exclude: "",
     routes: [],

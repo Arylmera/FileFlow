@@ -1,15 +1,42 @@
 // External Drive rules: what to copy off a recognised drive, where it lands,
 // and what happens to the drive afterwards.
+import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
-import type { CardRule, CleanupPolicy, Config, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
-import { CsvField, DestField, Field, Group, RegexField } from "../components/fields";
+import type { CardRule, CleanupPolicy, Config, ConfigPatch, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
+import { ListField, DestField, Field, Group, RegexField } from "../components/fields";
 import { filenameExample, layoutExample } from "../lib/examples";
+import { useRowKeys } from "../lib/util";
 
-export function CardsView({ config, patch }: { config: Config; patch: (p: Partial<Config>) => void }) {
+export function CardsView({ config, patch }: { config: Config; patch: (p: ConfigPatch) => void }) {
   const updateCard = (i: number, p: Partial<CardRule>) =>
-    patch({ card: config.card.map((r, j) => (j === i ? { ...r, ...p } : r)) });
-  const removeCard = (i: number) => patch({ card: config.card.filter((_, j) => j !== i) });
+    patch((c) => ({ card: c.card.map((r, j) => (j === i ? { ...r, ...p } : r)) }));
+  const cards = useRowKeys(config.card.length);
+  const removeCard = (i: number) => {
+    cards.drop(i);
+    patch({ card: config.card.filter((_, j) => j !== i) });
+  };
   const addCard = () => patch({ card: [...config.card, api.newCard()] });
+
+  // Detect fills in the ID that decides which rule may erase a drive. The rule must still be
+  // at index `i` when the answer comes, so no rule can be removed until then, and an answer
+  // after the user left this tab is dropped.
+  const [detecting, setDetecting] = useState<number | null>(null);
+  const shown = useRef(true);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+  async function detect(i: number) {
+    setDetecting(i);
+    const mounted = await api.listMountedCards();
+    if (!shown.current) return;
+    setDetecting(null);
+    const cand = mounted.find((m) => !m.matched && m.uuid);
+    if (cand?.uuid) updateCard(i, { uuid: cand.uuid });
+    else alert("Connect an unconfigured drive first, then click Detect.");
+  }
 
   return (
     <section>
@@ -31,13 +58,17 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Partia
       )}
 
       {config.card.map((card, i) => (
-        <details key={i} className="card-edit">
+        <details key={cards.keys[i]} className="card-edit">
           <summary className="card-head">
             <div>
               <strong>{card.label || "Untitled drive"}</strong>
               {card.dest && <div className="card-sub muted">→ {card.dest}</div>}
             </div>
-            <button className="danger" onClick={(e) => { e.preventDefault(); removeCard(i); }}>
+            <button
+              className="danger"
+              disabled={detecting !== null}
+              onClick={(e) => { e.preventDefault(); removeCard(i); }}
+            >
               Remove
             </button>
           </summary>
@@ -60,37 +91,23 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Partia
                   value={card.uuid}
                   onChange={(e) => updateCard(i, { uuid: e.target.value })}
                 />
-                <button
-                  onClick={async () => {
-                    const mounted = await api.listMountedCards();
-                    const cand = mounted.find((m) => !m.matched && m.uuid);
-                    if (cand?.uuid) updateCard(i, { uuid: cand.uuid });
-                    else alert("Connect an unconfigured drive first, then click Detect.");
-                  }}
-                >
-                  Detect
+                <button disabled={detecting !== null} onClick={() => detect(i)}>
+                  {detecting === i ? "Detecting…" : "Detect"}
                 </button>
               </div>
             </Field>
           </Group>
 
           <Group title="What to copy">
-            <Field
+            <ListField
+              lines
               label="Source folders"
               help="Folders on the drive to copy from, one per line. Use * to match a series — DCIM/1*MSDCF covers 100MSDCF, 101MSDCF, …"
-            >
-              <textarea
-                rows={2}
-                placeholder="DCIM/100MSDCF"
-                value={card.sources.join("\n")}
-                onChange={(e) =>
-                  updateCard(i, {
-                    sources: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean),
-                  })
-                }
-              />
-            </Field>
-            <CsvField
+              placeholder="DCIM/100MSDCF"
+              value={card.sources}
+              onChange={(v) => updateCard(i, { sources: v })}
+            />
+            <ListField
               label="File types"
               help="Comma-separated extensions to copy. Leave blank to copy everything."
               placeholder="arw, jpg, mp4"
@@ -165,7 +182,9 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Partia
 
           <RoutesEditor
             routes={card.routes}
-            onChange={(routes) => updateCard(i, { routes })}
+            onChange={(change) =>
+              patch((c) => ({ card: c.card.map((r, j) => (j === i ? { ...r, routes: change(r.routes) } : r)) }))
+            }
           />
 
           <Group title="When a drive is connected">
@@ -235,12 +254,16 @@ function RoutesEditor({
   onChange,
 }: {
   routes: Route[];
-  onChange: (r: Route[]) => void;
+  onChange: (change: (current: Route[]) => Route[]) => void; // a picked folder arrives late
 }) {
   const update = (i: number, p: Partial<Route>) =>
-    onChange(routes.map((r, j) => (j === i ? { ...r, ...p } : r)));
-  const add = () => onChange([...routes, { extensions: [], dest: "", layout: "" }]);
-  const remove = (i: number) => onChange(routes.filter((_, j) => j !== i));
+    onChange((all) => all.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const add = () => onChange((all) => [...all, { extensions: [], dest: "", layout: "" }]);
+  const rows = useRowKeys(routes.length);
+  const remove = (i: number) => {
+    rows.drop(i);
+    onChange((all) => all.filter((_, j) => j !== i));
+  };
 
   return (
     <Group title="Split by file type (optional)">
@@ -250,20 +273,19 @@ function RoutesEditor({
         the destination above. Leave a field blank to reuse the rule's.
       </p>
       {routes.map((r, i) => (
-        <div key={i} className="route-row">
-          <CsvField
+        <div key={rows.keys[i]} className="route-row">
+          <ListField
             label="File types"
             placeholder="arw, raw"
             value={r.extensions}
             onChange={(v) => update(i, { extensions: v })}
           />
-          <Field label="Destination" help="Blank = the destination above.">
-            <input
-              placeholder="~/Archive/RAW"
-              value={r.dest}
-              onChange={(e) => update(i, { dest: e.target.value })}
-            />
-          </Field>
+          <DestField
+            help="Blank = the destination above."
+            placeholder="~/Archive/RAW"
+            value={r.dest}
+            onChange={(v) => update(i, { dest: v })}
+          />
           <Field label="Folder structure" help="Blank = the structure above.">
             <input
               placeholder="{year}/{date}"
