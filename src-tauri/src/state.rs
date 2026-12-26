@@ -111,6 +111,8 @@ pub struct AppState {
     pub undo_path: PathBuf,
     /// Files that could not be read at the start and have no copy yet: they must not be written.
     unread: Mutex<HashSet<PathBuf>>,
+    /// Why the files of an older version could not be converted at the start.
+    unconverted: Option<String>,
     /// Keys of the rules that run now, and the signal that one ended (see `running.rs`).
     pub running: Mutex<HashSet<String>>,
     pub run_ended: Condvar,
@@ -146,13 +148,16 @@ impl AppState {
         let mut config = read_or_default(&config_path, load, &mut problems, &mut unread);
         let (runs_path, undo_path) = (config_path.with_file_name("runs.jsonl"), config_path.with_file_name("undo.json"));
         let mut undo = read_or_default(&undo_path, load_undo, &mut problems, &mut unread);
+        let mut unconverted = None;
         if let Err(e) = rule_ids::convert(&mut config, &config_path, &runs_path, &mut undo, &undo_path) {
-            problems.push(e);
+            problems.push(e.clone());
+            unconverted = Some(e);
         }
         config.app.ensure_reachable();
         let mut state = AppState::new(config, config_path);
         state.undo = Mutex::new(undo);
         state.unread = Mutex::new(unread);
+        state.unconverted = unconverted;
         (state, problems)
     }
 
@@ -168,6 +173,10 @@ impl AppState {
 
     /// Write `config` to disk and use it from now on.
     pub fn save_config(&self, mut config: Config) -> Result<(), String> {
+        // A config with ids counts as converted, so the next start would not do the rest.
+        if let Some(e) = &self.unconverted {
+            return Err(format!("{e}. Start FileFlow again, then change your rules."));
+        }
         config.fill_ids();
         self.may_write(&self.config_path)?;
         config.save(&self.config_path).map_err(|e| e.to_string())?;
@@ -194,6 +203,7 @@ impl AppState {
             undo: Mutex::new(undo),
             undo_path,
             unread: Mutex::default(),
+            unconverted: None,
             running: Mutex::default(),
             run_ended: Condvar::new(),
         }

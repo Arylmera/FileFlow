@@ -332,7 +332,7 @@ fn a_rule_runs_once_at_a_time() {
     let b = Bench::new(folder_config);
     put(&b.path("in/a.txt"), b"a");
     let (h, key) = (b.app.handle(), format!("folder:{}", b.path("in").display()));
-    let running = Running::now(h, key.clone()).unwrap();
+    let running = Running::now(h, folder_lock(&b.state().snapshot().folders[0])).unwrap();
 
     // The user gets an answer; nothing starts, and the undo has to wait as well.
     let busy = "A rule is already working on these files. Try again when it is done.";

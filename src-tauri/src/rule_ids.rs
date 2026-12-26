@@ -247,6 +247,8 @@ dest = "/docs"
         let (state, problems) = AppState::open(dir.path().join("config.toml"));
         assert!(problems[0].starts_with("could not convert "), "{problems:?}");
         assert_eq!(state.snapshot().folders[1].id, "/in#2", "the rules work all the same");
+        // A save would write the ids, and then the next start would leave out the rest.
+        assert!(state.save_config(state.snapshot()).unwrap_err().starts_with("could not convert "));
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml")).unwrap(), CONFIG);
 
         std::fs::remove_dir(dir.path().join("runs.jsonl")).unwrap();
