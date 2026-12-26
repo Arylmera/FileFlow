@@ -8,9 +8,10 @@ use std::path::Path;
 const THEMES: [&str; 6] = ["daylight", "midnight", "darkroom", "fjord", "paper", "graphite"];
 const AA_TEXT: f64 = 4.5;
 
+/// The line endings are the ones of the checkout (CRLF on some Windows machines), so read them as LF.
 fn read(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src").join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace("\r\n", "\n")
 }
 
 /// The `--name: value` tokens of the block that follows `selector`.

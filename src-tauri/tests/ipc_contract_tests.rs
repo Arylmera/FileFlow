@@ -12,9 +12,10 @@ use std::path::Path;
 
 type Names = BTreeSet<String>;
 
+/// The line endings are the ones of the checkout (CRLF on some Windows machines), so read them as LF.
 fn read(rel: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(rel);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())).replace("\r\n", "\n")
 }
 
 /// The text of `source` between `start` and the next `end`.
@@ -141,7 +142,7 @@ fn event_names(dir: &str, is_call: fn(&str) -> bool) -> Names {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(dir);
     let mut names = Names::new();
     for file in walk(&root) {
-        let source = std::fs::read_to_string(file).unwrap();
+        let source = read(file.to_str().unwrap());
         for (at, _) in source.match_indices('(') {
             let argument = source[at + 1..].trim_start();
             if is_call(&source[..at]) && argument.starts_with('"') {
