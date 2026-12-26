@@ -352,3 +352,16 @@ test("a drive that is connected shows on the open Devices page", async () => {
   await send("drives-changed", null);
   await screen.findByRole("button", { name: "Import now" });
 });
+
+test("a drive can't be ejected while its dates are read", async () => {
+  await start();
+  answer("list_mounted_cards", [mounted, { ...mounted, uuid: "OTHER", path: "F:\\", matched: false }]);
+  const dates = later<unknown>();
+  answer("prepare_ingest", () => dates.promise);
+  open("Devices");
+  fireEvent.click(await screen.findByRole("button", { name: "Import now" }));
+  const locked = () => screen.getAllByRole<HTMLButtonElement>("button", { name: "Eject" }).map((b) => b.disabled);
+  expect(locked()).toEqual([true, false]);
+  dates.resolve(oneDate);
+  await waitFor(() => expect(locked()).toEqual([false, false]));
+});

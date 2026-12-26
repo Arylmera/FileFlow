@@ -40,7 +40,8 @@ export default function App() {
   // Drives waiting on an "Ask first" erase/eject answer, shown one at a time.
   const [pendingDrives, setPendingDrives] = useState<(DrivePending & { id: number })[]>([]);
   const [progress, setProgress] = useState<Progress | null>(null);
-  const [preparing, setPreparing] = useState<string | null>(null); // the drive's label
+  // The drive whose photo dates are being read.
+  const [preparing, setPreparing] = useState<{ uuid: string; label: string } | null>(null);
   const preparingRef = useRef(false);
   const [platform, setPlatform] = useState("macos");
 
@@ -104,7 +105,7 @@ export default function App() {
     if (!withNames) return api.runIngestNow(uuid, {});
     if (preparingRef.current) return;
     preparingRef.current = true;
-    setPreparing(label);
+    setPreparing({ uuid, label });
     try {
       const dates = await api.prepareIngest(uuid);
       if (dates.length === 0) alert(`${label || "Drive"}: no files found to import.`);
@@ -143,7 +144,7 @@ export default function App() {
 
       {preparing !== null && (
         <div className="progress-strip" role="status">
-          <span>{preparing || "Drive"}: reading the photo dates…</span>
+          <span>{preparing.label || "Drive"}: reading the photo dates…</span>
           <progress aria-label="Reading the photo dates" />
         </div>
       )}
@@ -169,6 +170,7 @@ export default function App() {
         {tab === "status" && (
           <StatusView
             config={config}
+            reading={preparing?.uuid.toLowerCase()}
             onImportDrive={importDrive}
           />
         )}

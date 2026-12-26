@@ -6,9 +6,11 @@ import type { Config, MountedCard } from "../api";
 
 export function StatusView({
   config,
+  reading,
   onImportDrive,
 }: {
   config: Config;
+  reading?: string; // lowercase ID of the drive whose dates are being read
   onImportDrive: (uuid: string, label: string, askNames: boolean) => Promise<void>;
 }) {
   const [cards, setCards] = useState<MountedCard[] | null>(null); // null: not read yet
@@ -95,7 +97,11 @@ export function StatusView({
             </span>
             <span className="row">
               {c.matched && c.uuid && <button onClick={() => importNow(c.uuid!)}>Import now</button>}
-              {c.ejectable && <button onClick={() => ejectNow(c.path)}>Eject</button>}
+              {c.ejectable && (
+                <button disabled={!!c.uuid && c.uuid.toLowerCase() === reading} onClick={() => ejectNow(c.path)}>
+                  Eject
+                </button>
+              )}
             </span>
           </li>
         ))}
