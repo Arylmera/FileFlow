@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { confirm, open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import * as api from "../api";
-import type { Config, NotifyLevel } from "../api";
+import type { Config, ConfigPatch, NotifyLevel } from "../api";
 import { Field, Group } from "../components/fields";
 import { ThemePicker } from "../components/ThemePicker";
 
@@ -14,7 +14,7 @@ export function SettingsView({
   dirty,
 }: {
   config: Config;
-  patch: (p: Partial<Config>) => void;
+  patch: (p: ConfigPatch) => void;
   isMac: boolean;
   dirty: boolean;
 }) {
@@ -54,7 +54,8 @@ export function SettingsView({
               else await enable();
               const now = await isEnabled();
               setAutostart(now);
-              patch({ app: { ...config.app, autostart: now } });
+              // The settings may have changed during the wait.
+              patch((c) => ({ app: { ...c.app, autostart: now } }));
             }}
           />
           Launch at login

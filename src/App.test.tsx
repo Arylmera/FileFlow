@@ -244,3 +244,28 @@ test("removing a rule leaves the others open or closed as they were", async () =
   fireEvent.click(within(second).getByRole("button", { name: "Remove route" }));
   expect(routes()).toEqual([first, last]);
 });
+
+test("a change made while the app waits for the system is kept", async () => {
+  await start();
+  open("Settings");
+  const enabled = later<void>();
+  answer("plugin:autostart|enable", () => enabled.promise);
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Launch at login").disabled).toBe(false));
+  answer("plugin:autostart|is_enabled", true);
+  fireEvent.click(screen.getByLabelText("Launch at login"));
+  fireEvent.click(screen.getByLabelText("Start minimized"));
+  enabled.resolve();
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("Launch at login").checked).toBe(true));
+
+  open("Folders");
+  const picked = later<string>();
+  answer("plugin:dialog|open", () => picked.promise);
+  const saved = await savedAfter(async () => {
+    fireEvent.click(screen.getAllByRole("button", { name: "Choose…" })[0]);
+    fireEvent.change(screen.getByDisplayValue("Sorter"), { target: { value: "Scans" } });
+    picked.resolve("/picked");
+    await screen.findByDisplayValue("/picked");
+  });
+  expect(saved.app).toMatchObject({ autostart: true, start_minimized: true });
+  expect(saved.folder[0]).toMatchObject({ label: "Scans", watch: "/picked" });
+});
