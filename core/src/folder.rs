@@ -2,7 +2,7 @@
 //! dated destination — the card-ingest idea, triggered by a plain folder.
 
 use crate::config::{Destination, FolderRule};
-use crate::ingest::{expand, is_writable_dir};
+use crate::ingest::{canon, expand, is_writable_dir};
 use crate::photos::scan_folder_deep;
 use crate::util::{move_file, NameFilter};
 use crate::{layout, Error, Result};
@@ -39,6 +39,23 @@ pub fn skip_dirs(rule: &FolderRule) -> Vec<PathBuf> {
         Destination::Photos { archive_folder, .. } => archive_folder,
     };
     if dir.trim().is_empty() { Vec::new() } else { vec![expand(dir)] }
+}
+
+/// The rule's own destination or archive when it lies inside the watch folder, in each form
+/// that a file event can name it (as typed, under the watch folder as typed, links resolved).
+/// What happens in there is never new work.
+pub fn nested_output(rule: &FolderRule) -> Vec<PathBuf> {
+    let watch = expand(&rule.watch);
+    let real_watch = canon(&watch);
+    skip_dirs(rule)
+        .into_iter()
+        .filter_map(|dir| {
+            let real = canon(&dir);
+            let inside = real.strip_prefix(&real_watch).ok()?.to_path_buf();
+            (!inside.as_os_str().is_empty()).then(|| vec![watch.join(inside), dir, real])
+        })
+        .flatten()
+        .collect()
 }
 
 /// Move matching files from the watch folder into `dest/{layout}/…`.

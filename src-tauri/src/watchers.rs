@@ -11,10 +11,11 @@ use crate::report::emit_activity;
 use crate::schedule::{auto_allowed, schedule_open};
 use crate::state::AppState;
 use crate::volume;
+use fileflow_core::folder::nested_output;
 use fileflow_core::ingest;
+use fileflow_core::util::OWN_FILE;
 use notify::{RecursiveMode, Watcher};
-#[cfg(target_os = "macos")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
@@ -112,6 +113,17 @@ fn schedule_worker(app: AppHandle<impl Runtime>) {
     }
 }
 
+/// True for an event that FileFlow caused: the check of a destination writes a file and
+/// removes it, and a move writes into the destination. Taken for new work, each check would
+/// cause the next one, for ever.
+fn is_own_work(event: &notify::Result<notify::Event>, own: &[PathBuf]) -> bool {
+    let Ok(event) = event else { return false };
+    let named_ours = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(OWN_FILE));
+    !event.need_rescan()
+        && !event.paths.is_empty()
+        && event.paths.iter().all(|p| named_ours(p) || own.iter().any(|dir| p.starts_with(dir)))
+}
+
 /// Build one folder watcher + worker per configured rule whose watch path exists.
 /// Dropping a returned watcher closes its worker's channel, so the worker exits —
 /// which is how [`rebind_folders`] tears down the old set.
@@ -125,8 +137,11 @@ fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::Recommen
             continue; // re-tried on the next mount change (see volume_worker)
         }
         let (ftx, frx) = mpsc::channel::<()>();
-        let mut w = match notify::recommended_watcher(move |_res| {
-            let _ = ftx.send(());
+        let own = nested_output(rule);
+        let mut w = match notify::recommended_watcher(move |event| {
+            if !is_own_work(&event, &own) {
+                let _ = ftx.send(());
+            }
         }) {
             Ok(w) => w,
             Err(e) => {
@@ -196,5 +211,28 @@ fn folder_worker(app: AppHandle<impl Runtime>, index: usize, rx: mpsc::Receiver<
             continue;
         }
         run_now(&app, index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_own_work;
+    use notify::event::{Event, EventKind, Flag};
+    use std::path::PathBuf;
+
+    #[test]
+    fn only_events_that_are_all_ours_are_ignored() {
+        let own = [PathBuf::from("/in/sorted")];
+        let event = |paths: &[&str]| {
+            Ok(paths.iter().fold(Event::new(EventKind::Any), |e, p| e.add_path(PathBuf::from(p))))
+        };
+        assert!(is_own_work(&event(&["/in/sorted"]), &own));
+        assert!(is_own_work(&event(&["/in/sorted/2026/a.jpg", "/in/.fileflow-write-test-1-0"]), &own));
+        assert!(!is_own_work(&event(&["/in/sorted-by-hand"]), &own));
+        assert!(!is_own_work(&event(&["/in/sorted/a.jpg", "/in/a.jpg"]), &own));
+        assert!(!is_own_work(&event(&[]), &own), "an event that names nothing may be anything");
+        let missed = event(&["/in/sorted"]).map(|e: Event| e.set_flag(Flag::Rescan));
+        assert!(!is_own_work(&missed, &own), "events were lost");
+        assert!(!is_own_work(&Err(notify::Error::generic("overflow")), &own));
     }
 }

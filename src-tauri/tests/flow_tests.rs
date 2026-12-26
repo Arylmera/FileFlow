@@ -322,3 +322,42 @@ fn a_rule_runs_once_at_a_time() {
     assert!(died.join().is_err());
     assert!(Running::now(h, "other".into()).is_ok());
 }
+
+/// The check of a destination writes a file and removes it. In a destination inside the watch
+/// folder the watcher sees that, and must not take it for new work.
+#[test]
+fn a_destination_inside_the_watch_folder_does_not_wake_the_rule_for_ever() {
+    use notify::{RecursiveMode, Watcher};
+    for recursive in [false, true] {
+        let b = Bench::new(|root| {
+            std::fs::create_dir(root.join("in/sorted")).unwrap();
+            json!({ "folder": [{ "label": "Sorter", "watch": root.join("in"), "kind": "folder",
+                                 "recursive": recursive, "dest": root.join("in/sorted"), "layout": "" }] })
+        });
+        let checks = Arc::new(Mutex::new(0));
+        let count = checks.clone();
+        let mut spy = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            if e.is_ok_and(|e| e.kind.is_create() && e.paths[0].to_string_lossy().contains("write-test")) {
+                *count.lock().unwrap() += 1;
+            }
+        })
+        .unwrap();
+        spy.watch(&b.path("in/sorted"), RecursiveMode::NonRecursive).unwrap();
+        let h = b.app.handle();
+        h.manage(Mutex::new(WatcherHandles::default()));
+        watchers::rebind_folders(h);
+
+        std::fs::write(b.path("in/new.txt"), b"new").unwrap();
+        let limit = Instant::now() + Duration::from_secs(40);
+        while b.state().recent_runs(1).is_empty() && Instant::now() < limit {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(b.path("in/sorted/new.txt").is_file());
+        // The file that left may cause one more look. After that, nothing.
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(*checks.lock().unwrap() > 0, "the spy sees the checks");
+        *checks.lock().unwrap() = 0;
+        std::thread::sleep(Duration::from_secs(10));
+        assert_eq!(*checks.lock().unwrap(), 0, "recursive = {recursive}");
+    }
+}

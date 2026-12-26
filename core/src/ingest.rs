@@ -5,7 +5,7 @@
 //! all-or-nothing guarantee holds even if a caller forgets to.
 
 use crate::config::{CardRule, EjectPolicy, RawJpeg};
-use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp};
+use crate::util::{available_space, copy_verified, ext_matches, files_equal, is_hidden, with_suffix, NameFilter, Stamp, OWN_FILE};
 use crate::layout;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -123,7 +123,7 @@ fn check_dest(dest: &Path, volume_root: &Path) -> Result<()> {
 /// Canonicalize, falling back to the path as-given if it can't be resolved — so the
 /// inside-the-card check compares real paths through symlinks/`..` where possible, and
 /// both sides are normalized the same way (macOS `/var` → `/private/var`, etc.).
-fn canon(p: &Path) -> PathBuf {
+pub(crate) fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
@@ -135,7 +135,7 @@ pub fn is_writable_dir(dir: &Path) -> bool {
     }
     static CHECKS: AtomicUsize = AtomicUsize::new(0);
     let n = CHECKS.fetch_add(1, Ordering::Relaxed);
-    let probe = dir.join(format!(".fileflow-write-test-{}-{n}", std::process::id()));
+    let probe = dir.join(format!("{OWN_FILE}write-test-{}-{n}", std::process::id()));
     match std::fs::write(&probe, b"ok") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
