@@ -28,8 +28,14 @@ export function FoldersView({
   // Which saved rules are actually being watched (a missing folder isn't).
   const [watched, setWatched] = useState<boolean[]>([]);
   useEffect(() => {
-    api.folderWatchStatus().then(setWatched);
-    const sub = listen<boolean[]>("watch-status", (e) => setWatched(e.payload));
+    let told = false;
+    const sub = listen<boolean[]>("watch-status", (e) => {
+      told = true;
+      setWatched(e.payload);
+    });
+    // Ask only when we listen: the app looks at the folders after the window opens, and its
+    // message must not get lost, or be replaced by an answer from before it.
+    sub.then(api.folderWatchStatus).then((s) => told || setWatched(s));
     return () => {
       sub.then((f) => f());
     };

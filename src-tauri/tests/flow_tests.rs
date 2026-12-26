@@ -328,6 +328,41 @@ fn a_save_does_not_wait_for_the_folders() {
 }
 
 #[test]
+fn the_start_does_not_wait_for_a_folder_that_gives_no_answer() {
+    let b = Bench::new(|root| {
+        let mut cfg = folder_config(root);
+        let mut gone = cfg["folder"][0].clone();
+        gone["watch"] = json!(root.join("gone"));
+        cfg["folder"].as_array_mut().unwrap().insert(0, gone);
+        cfg
+    });
+    let h = b.app.handle();
+    h.manage(Mutex::new(WatcherHandles::default()));
+    let (give_up, answer) = std::sync::mpsc::channel::<()>();
+    let answer = Mutex::new(answer);
+    let start = Instant::now();
+    watchers::start_folders(h, move |folder| {
+        if folder.ends_with("gone") {
+            let _ = answer.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        }
+        folder.is_dir()
+    });
+    assert!(start.elapsed() < Duration::from_secs(10), "the start waited for the folder");
+
+    // Meanwhile the other rule works, and nothing is said about a folder not looked at yet.
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(b.path("in/new.txt"), b"new").unwrap();
+    wait_for(|| b.path("out").read_dir().unwrap().next().is_some());
+    assert!(!b.path("in/new.txt").exists());
+    assert_eq!((watchers::folder_watch_status(h), b.events("watch-status").len()), (vec![], 0));
+
+    give_up.send(()).unwrap();
+    wait_for(|| !b.events("watch-status").is_empty());
+    assert_eq!(b.events("watch-status"), [json!([false, true])], "the folder that is gone shows as gone");
+    assert_eq!(watchers::folder_watch_status(h), [false, true]);
+}
+
+#[test]
 fn a_rule_runs_once_at_a_time() {
     let b = Bench::new(folder_config);
     put(&b.path("in/a.txt"), b"a");

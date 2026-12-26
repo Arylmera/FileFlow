@@ -445,3 +445,14 @@ test("the actions of a rule are not hidden until the mouse is over them", () => 
   expect(css).not.toMatch(/(:hover|:focus-within) \.lane-actions/);
   expect(css.match(/\.lane-actions \{[^}]*/)![0]).not.toMatch(/opacity|visibility|pointer-events|absolute/);
 });
+
+test("a folder that is gone shows, also when the app finds out while the page opens", async () => {
+  const status = later<boolean[]>();
+  answer("folder_watch_status", () => status.promise);
+  await start();
+  open("Folders");
+  await waitFor(() => expect(callsOf("folder_watch_status")).toHaveLength(1));
+  await send("watch-status", [false]);
+  await act(async () => status.resolve([])); // the answer from before the app had looked
+  expect(screen.getByText(/not watched/)).toBeTruthy();
+});

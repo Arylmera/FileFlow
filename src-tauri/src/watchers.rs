@@ -11,6 +11,7 @@ use crate::report::emit_activity;
 use crate::schedule::{auto_allowed, schedule_open};
 use crate::state::AppState;
 use crate::volume;
+use fileflow_core::config::FolderRule;
 use fileflow_core::folder::nested_output;
 use fileflow_core::ingest;
 use fileflow_core::util::OWN_FILE;
@@ -19,7 +20,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
@@ -35,7 +36,7 @@ pub struct WatcherHandles {
 
 /// Set up the watchers and their worker threads. Call once, after [`AppState`] is managed.
 ///
-/// Folder watchers bind to their configured paths here and are re-bound on every
+/// Folder watchers bind to their configured paths soon after and are re-bound on every
 /// `save_config` via [`rebind_in_background`], so adding/removing/re-pointing a folder rule
 /// takes effect live without an app restart.
 pub fn start(app: &tauri::App<impl Runtime>) -> Result<(), Box<dyn std::error::Error>> {
@@ -80,13 +81,34 @@ pub fn start(app: &tauri::App<impl Runtime>) -> Result<(), Box<dyn std::error::E
         std::thread::spawn(move || schedule_worker(h));
     }
 
-    let (folders, watched) = build_folder_watchers(&handle);
-    app.manage(Mutex::new(WatcherHandles { _volumes: vol_watcher, _folders: folders, watched }));
+    app.manage(Mutex::new(WatcherHandles { _volumes: vol_watcher, ..Default::default() }));
+    start_folders(&handle, |folder| folder.is_dir());
     Ok(())
 }
 
+/// Bind the first watchers without holding up the window: the system takes many seconds to give
+/// up on a share that is gone. Each folder works as soon as it is found. `is_there` looks at a
+/// folder (a test answers slowly for it).
+pub fn start_folders<R: Runtime>(app: &AppHandle<R>, is_there: impl Fn(&Path) -> bool + Send + Sync + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _turn = binding_turn();
+        let handles = app.state::<Mutex<WatcherHandles>>();
+        let watched = bind_folders(&app, is_there, |w| handles.lock().unwrap()._folders.push(w));
+        handles.lock().unwrap().watched = watched;
+        let _ = app.emit("watch-status", folder_watch_status(&app));
+    });
+}
+
+/// One binding at a time, each from the config of its own moment: the last has the last word.
+fn binding_turn() -> MutexGuard<'static, ()> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Per folder rule (by index), whether its watch folder is currently being watched.
-/// `false` = the folder didn't exist at the last (re)bind — e.g. a share not mounted.
+/// `false` = the folder didn't exist at the last (re)bind — e.g. a share not mounted. Empty
+/// until the folders were looked at.
 pub fn folder_watch_status(app: &AppHandle<impl Runtime>) -> Vec<bool> {
     app.try_state::<Mutex<WatcherHandles>>()
         .map(|h| h.lock().unwrap().watched.clone())
@@ -125,42 +147,54 @@ fn is_own_work(event: &notify::Result<notify::Event>, own: &[PathBuf]) -> bool {
         && event.paths.iter().all(|p| named_ours(p) || own.iter().any(|dir| p.starts_with(dir)))
 }
 
-/// Build one folder watcher + worker per configured rule whose watch path exists.
-/// Dropping a returned watcher closes its worker's channel, so the worker exits —
-/// which is how [`rebind_folders`] tears down the old set.
-fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::RecommendedWatcher>, Vec<bool>) {
-    let mut watchers = Vec::new();
+/// Watch the folder of each rule that has one, and hand each watcher to `ready` as soon as it
+/// works. The folders are looked at side by side, so one that is slow holds up no other. Returns
+/// for each rule whether it is watched; the others are tried again on the next mount change.
+fn bind_folders(
+    app: &AppHandle<impl Runtime>,
+    is_there: impl Fn(&Path) -> bool + Sync,
+    mut ready: impl FnMut(notify::RecommendedWatcher),
+) -> Vec<bool> {
     let folders = app.state::<AppState>().snapshot().folders;
     let mut watched = vec![false; folders.len()];
-    for (i, rule) in folders.into_iter().enumerate() {
-        let folder = ingest::expand(&rule.watch);
-        if !folder.is_dir() {
-            continue; // re-tried on the next mount change (see volume_worker)
+    std::thread::scope(|threads| {
+        let (tx, bound) = mpsc::channel();
+        for (i, rule) in folders.into_iter().enumerate() {
+            let (app, tx, is_there) = (app.clone(), tx.clone(), &is_there);
+            threads.spawn(move || {
+                let folder = ingest::expand(&rule.watch);
+                if is_there(&folder) {
+                    if let Some(w) = watch_folder(app, rule, &folder) {
+                        let _ = tx.send((i, w));
+                    }
+                }
+            });
         }
-        let (ftx, frx) = mpsc::channel::<()>();
-        let own = nested_output(&rule);
-        let mut w = match notify::recommended_watcher(move |event| {
-            if !is_own_work(&event, &own) {
-                let _ = ftx.send(());
-            }
-        }) {
-            Ok(w) => w,
-            Err(e) => {
-                tracing::warn!("folder watcher create failed for {}: {e}", rule.watch);
-                continue;
-            }
-        };
-        let mode = if rule.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-        if let Err(e) = w.watch(&folder, mode) {
-            tracing::warn!("folder watch failed for {}: {e}", rule.watch);
-            continue;
+        drop(tx);
+        for (i, w) in bound {
+            watched[i] = true;
+            ready(w);
         }
-        let h = app.clone();
-        std::thread::spawn(move || folder_worker(h, rule.id, frx));
-        watchers.push(w);
-        watched[i] = true;
-    }
-    (watchers, watched)
+    });
+    watched
+}
+
+/// A watcher on `folder` and the worker that it feeds. Dropping the watcher closes the worker's
+/// channel, so the worker exits: that is how [`rebind_folders`] tears down the old set.
+fn watch_folder(app: AppHandle<impl Runtime>, rule: FolderRule, folder: &Path) -> Option<notify::RecommendedWatcher> {
+    let (ftx, frx) = mpsc::channel::<()>();
+    let own = nested_output(&rule);
+    let mut w = notify::recommended_watcher(move |event| {
+        if !is_own_work(&event, &own) {
+            let _ = ftx.send(());
+        }
+    })
+    .inspect_err(|e| tracing::warn!("folder watcher create failed for {}: {e}", rule.watch))
+    .ok()?;
+    let mode = if rule.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+    w.watch(folder, mode).inspect_err(|e| tracing::warn!("folder watch failed for {}: {e}", rule.watch)).ok()?;
+    std::thread::spawn(move || folder_worker(app, rule.id, frx));
+    Some(w)
 }
 
 /// [`rebind_folders`] for a caller that can't wait: each folder is looked at, and the system
@@ -177,10 +211,9 @@ pub fn rebind_in_background(app: &AppHandle<impl Runtime>) {
 /// Re-bind folder watchers from the current config. Replacing the stored handles drops the old
 /// watchers, which stops their workers.
 pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
-    // One at a time, each from the config of its own moment: so the last one has the last word.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let (fresh, watched) = build_folder_watchers(app);
+    let _turn = binding_turn();
+    let mut fresh = Vec::new();
+    let watched = bind_folders(app, |folder| folder.is_dir(), |w| fresh.push(w));
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
         let mut h = handles.lock().unwrap();
         h._folders = fresh;
