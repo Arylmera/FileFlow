@@ -1,6 +1,7 @@
 //! Folder → folder: move what landed in a watched folder, and undo the last move.
 
 use crate::report::{emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
+use crate::running::Running;
 use crate::state::AppState;
 use fileflow_core::config::FolderRule;
 use fileflow_core::folder::{self, Moved};
@@ -39,6 +40,7 @@ pub fn run_folder_move(app: &AppHandle<impl Runtime>, rule: &FolderRule) {
 /// Revert a folder rule's last move: files go back to the watch folder and are added to
 /// the ignore set first, so the watcher doesn't immediately move them out again.
 pub fn undo_last(app: &AppHandle<impl Runtime>, rule_key: &str) -> Result<String, String> {
+    let _running = Running::now(app, rule_key.to_string())?;
     let st = app.state::<AppState>();
     let moves = st.last_move(rule_key).ok_or("there is no move to undo for this rule")?;
     st.add_ignored(moves.iter().map(|m| m.src.clone()));

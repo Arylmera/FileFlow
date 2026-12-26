@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 const ACTIVITY_CAP: usize = 200;
 const RUN_CAP: usize = 500;
@@ -93,6 +93,9 @@ pub struct AppState {
     pub undo_path: PathBuf,
     /// Files that could not be read at the start and have no copy yet: they must not be written.
     unread: Mutex<HashSet<PathBuf>>,
+    /// Keys of the rules that run now, and the signal that one ended (see `running.rs`).
+    pub running: Mutex<HashSet<String>>,
+    pub run_ended: Condvar,
 }
 
 /// What a file holds, or the default when there is none. A file that can't be read or
@@ -169,6 +172,8 @@ impl AppState {
             undo: Mutex::new(undo),
             undo_path,
             unread: Mutex::default(),
+            running: Mutex::default(),
+            run_ended: Condvar::new(),
         }
     }
 

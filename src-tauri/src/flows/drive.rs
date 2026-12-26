@@ -1,7 +1,8 @@
 //! Drive → folder: copy and verify a recognised drive, then erase and eject it as the
 //! rule says.
 
-use crate::report::{emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
+use crate::report::{card_key, emit_activity, emit_progress, error_lines, notify, Counts, RunTarget};
+use crate::running::Running;
 use crate::schedule::auto_allowed;
 use crate::state::{AppState, PendingDrive};
 use crate::volume;
@@ -31,6 +32,7 @@ pub fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
     if !auto_allowed(app) {
         return;
     }
+    let running = Running::wait(app, run_key(&uuid));
 
     // Pre-flight the destination before reading anything off the card.
     let dest = match ingest::resolve_dest(&rule, volume_root) {
@@ -83,7 +85,12 @@ pub fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
         return;
     }
 
-    run_card_ingest(app, &rule, volume_root, &BTreeMap::new(), &dest);
+    run_card_ingest(app, &rule, volume_root, &BTreeMap::new(), &dest, &running);
+}
+
+/// The key that a run of this drive's rule holds. Two spellings of one ID are one drive.
+pub fn run_key(uuid: &str) -> String {
+    card_key(&uuid.to_lowercase())
 }
 
 /// Heuristic: a `PermissionDenied` reading the card root or its DCIM folder means
@@ -101,14 +108,16 @@ fn fda_blocked(volume_root: &Path) -> bool {
 }
 
 /// Copy + verify, then cleanup/eject per policy. Public so `run_ingest_now` can call it
-/// once the UI has collected per-date names.
-pub fn run_card_ingest(
-    app: &AppHandle<impl Runtime>,
+/// once the UI has collected per-date names. The caller proves that it alone runs the rule.
+pub fn run_card_ingest<R: Runtime>(
+    app: &AppHandle<R>,
     rule: &CardRule,
     volume_root: &Path,
     names: &BTreeMap<String, String>,
     dest: &Path,
+    running: &Running<R>,
 ) {
+    debug_assert!(running.is_for(&run_key(&rule.uuid)));
     let run = RunTarget::card(rule);
     let (plan, backup_plan) = ingest::plan_with_backup(rule, volume_root, names, dest);
     // Nothing is copied unless everything fits — a half-copied card is worse than none.
@@ -204,6 +213,7 @@ pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, ejec
     if (erase || eject) && !volume::volume_uuid(&volume_root).is_some_and(|u| u.eq_ignore_ascii_case(uuid)) {
         return Err("The drive is no longer connected, so nothing was erased or ejected.".into());
     }
+    let running = if erase || eject { Some(Running::now(app, run_key(uuid))?) } else { None };
     let p = st.pending.lock().unwrap().remove(&key).ok_or(NONE)?;
     if !erase && !eject {
         emit_activity(app, "drive", &format!("{}: files kept on the drive", p.rule.label));
@@ -211,6 +221,7 @@ pub fn finish_drive(app: &AppHandle<impl Runtime>, uuid: &str, erase: bool, ejec
     }
     let app = app.clone();
     std::thread::spawn(move || {
+        let _running = running;
         if erase {
             erase_drive(&app, &p.report);
         }

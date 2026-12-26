@@ -1,6 +1,7 @@
 //! Folder → Apple Photos: import what landed in a watched folder.
 
-use crate::report::{emit_activity, notify, Counts, RunTarget};
+use crate::report::{emit_activity, folder_key, notify, Counts, RunTarget};
+use crate::running::Running;
 use crate::state::AppState;
 use fileflow_core::config::{AlbumMode, Destination, FolderRule};
 use fileflow_core::folder;
@@ -52,15 +53,24 @@ pub fn run_photos_flow(app: &AppHandle<impl Runtime>, index: usize, rule: &Folde
     do_photos_import(app, rule, &files, &BTreeMap::new());
 }
 
-/// Import the watched folder at `index` with a date→name map (the confirmed naming form).
-pub fn run_photos_import_named(app: &AppHandle<impl Runtime>, index: usize, names: &BTreeMap<String, String>) {
-    let Some(rule) = app.state::<AppState>().snapshot().folders.get(index).cloned() else {
-        return;
-    };
-    let files = photos_files(&rule);
-    if !files.is_empty() {
-        do_photos_import(app, &rule, &files, names);
-    }
+/// Start the import of the watched folder at `index` with a date→name map (the confirmed
+/// naming form), unless the rule already runs.
+pub fn start_named_import<R: Runtime>(
+    app: &AppHandle<R>,
+    index: usize,
+    names: BTreeMap<String, String>,
+) -> Result<(), String> {
+    let rule = app.state::<AppState>().snapshot().folders.get(index).cloned().ok_or("this rule no longer exists")?;
+    let running = Running::now(app, folder_key(&rule))?;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _running = running;
+        let files = photos_files(&rule);
+        if !files.is_empty() {
+            do_photos_import(&app, &rule, &files, &names);
+        }
+    });
+    Ok(())
 }
 
 fn do_photos_import(

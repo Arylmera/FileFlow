@@ -1,5 +1,6 @@
 //! Thin, typed IPC surface over the core engine + watchers.
 
+use crate::running::Running;
 use crate::state::{ActivityEntry, AppState, MonthStats, RunRecord};
 use crate::{flows, volume, watchers};
 use fileflow_core::config::{AfterImport, CardRule, Config, Destination, EjectPolicy};
@@ -114,8 +115,9 @@ pub fn run_ingest_now(
     names: BTreeMap<String, String>,
 ) -> Result<(), String> {
     let (rule, volume_root, dest) = resolve_card(&app.state::<AppState>(), &uuid)?;
+    let running = Running::now(&app, flows::drive::run_key(&uuid))?;
     std::thread::spawn(move || {
-        flows::drive::run_card_ingest(&app, &rule, &volume_root, &names, &dest);
+        flows::drive::run_card_ingest(&app, &rule, &volume_root, &names, &dest, &running);
     });
     Ok(())
 }
@@ -139,14 +141,14 @@ pub fn eject_now(path: PathBuf) -> Result<(), String> {
 /// Run the folder rule at `index` now, dispatching on its kind. A Photos rule with
 /// name-prompting emits `photos-ready`; everything else runs immediately.
 #[tauri::command]
-pub fn run_folder_now(app: AppHandle, index: usize) {
-    std::thread::spawn(move || flows::run_now(&app, index));
+pub fn run_folder_now(app: AppHandle, index: usize) -> Result<(), String> {
+    flows::start_folder_rule(&app, index)
 }
 
 /// Import the Photos folder rule at `index` with a date→name map (confirmed naming form).
 #[tauri::command]
-pub fn run_photos_import_now(app: AppHandle, index: usize, names: BTreeMap<String, String>) {
-    std::thread::spawn(move || flows::photos::run_photos_import_named(&app, index, &names));
+pub fn run_photos_import_now(app: AppHandle, index: usize, names: BTreeMap<String, String>) -> Result<(), String> {
+    flows::photos::start_named_import(&app, index, names)
 }
 
 #[tauri::command]

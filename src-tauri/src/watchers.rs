@@ -2,8 +2,8 @@
 //! once-a-minute check for work that was held back.
 //!
 //! Each folder rule and the drive list have one worker thread, fed by an mpsc channel,
-//! so its events run one after another. "Run now", the schedule worker and a re-bind in the
-//! middle of a run (see `rebind_folders`) are outside that: they can overlap a run.
+//! so its events run one after another. `running.rs` keeps "Run now", the schedule worker and
+//! the worker of a re-bound folder from running a rule that already runs.
 
 use crate::flows::drive::handle_volume;
 use crate::flows::run_now;
@@ -149,8 +149,7 @@ fn build_folder_watchers(app: &AppHandle<impl Runtime>) -> (Vec<notify::Recommen
 
 /// Re-bind folder watchers from the current config (call after `save_config`). Replacing
 /// the stored handles drops the old watchers, which stops their workers; new workers pick
-/// up the updated rule list. ponytail: a poke arriving mid-swap could double-run a rule,
-/// but a re-move just finds nothing — harmless, so no cross-thread coordination.
+/// up the updated rule list.
 pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
     let (fresh, watched) = build_folder_watchers(app);
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {

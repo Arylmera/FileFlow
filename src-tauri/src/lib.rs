@@ -2,6 +2,7 @@ mod commands;
 // `pub` for the tests in tests/.
 pub mod flows;
 mod report;
+pub mod running;
 pub mod schedule;
 pub mod state;
 mod tray;

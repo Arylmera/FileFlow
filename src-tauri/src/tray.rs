@@ -42,7 +42,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
                     let folders = a.state::<AppState>().snapshot().folders;
                     for (i, r) in folders.iter().enumerate() {
                         if r.is_photos() {
-                            flows::run_now(&a, i);
+                            flows::run_now(&a, i); // one after the other: they share Photos
                         }
                     }
                 });

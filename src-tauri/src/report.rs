@@ -67,6 +67,16 @@ pub struct Counts {
     pub bytes: u64,
 }
 
+/// The key of a drive rule in the run history and the list of current runs.
+pub fn card_key(uuid: &str) -> String {
+    format!("card:{uuid}")
+}
+
+/// The key of a folder rule in the run history, the undo store and the list of current runs.
+pub fn folder_key(rule: &FolderRule) -> String {
+    format!("folder:{}", rule.watch)
+}
+
 /// The rule a run belongs to — the fields every [`RunRecord`] for one rule shares.
 pub struct RunTarget {
     flow: &'static str,
@@ -81,7 +91,7 @@ impl RunTarget {
     pub fn card(rule: &CardRule) -> Self {
         RunTarget {
             flow: "drive",
-            rule_key: format!("card:{}", rule.uuid),
+            rule_key: card_key(&rule.uuid),
             label: rule.label.clone(),
             source: rule.sources.join(", "),
             dest: rule.dest.clone(),
@@ -97,7 +107,7 @@ impl RunTarget {
         let label = if rule.label.is_empty() { "Folder".to_string() } else { rule.label.clone() };
         RunTarget {
             flow,
-            rule_key: format!("folder:{}", rule.watch),
+            rule_key: folder_key(rule),
             label,
             source: rule.watch.clone(),
             dest,

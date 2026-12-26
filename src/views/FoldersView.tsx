@@ -97,7 +97,7 @@ export function FoldersView({
               <button
                 disabled={dirty}
                 title={dirty ? "Save your changes first" : undefined}
-                onClick={(e) => { e.preventDefault(); api.runFolderNow(i); }}
+                onClick={(e) => { e.preventDefault(); api.runFolderNow(i).catch((err) => alert(String(err))); }}
               >
                 {rule.kind === "photos" ? "Import now" : "Move now"}
               </button>

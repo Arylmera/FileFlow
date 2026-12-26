@@ -5,9 +5,10 @@
 //! (they look at the computer's real drives), and every drive rule keeps `eject = "never"`
 //! or `"ask"`.
 
-use fileflow_lib::flows::drive::{finish_drive, run_card_ingest};
+use fileflow_lib::flows::drive::{finish_drive, run_card_ingest, run_key};
 use fileflow_lib::flows::folder::undo_last;
-use fileflow_lib::flows::run_now;
+use fileflow_lib::flows::{run_now, start_folder_rule};
+use fileflow_lib::running::Running;
 use fileflow_lib::schedule::auto_allowed;
 use fileflow_lib::state::{AppState, RunRecord};
 use fileflow_lib::watchers::{self, WatcherHandles};
@@ -72,7 +73,9 @@ impl Bench {
     }
 
     fn ingest(&self, rule: &CardRule) {
-        run_card_ingest(self.app.handle(), rule, &self.path("card"), &BTreeMap::new(), &self.path("out"));
+        let h = self.app.handle();
+        let running = Running::now(h, run_key(&rule.uuid)).unwrap();
+        run_card_ingest(h, rule, &self.path("card"), &BTreeMap::new(), &self.path("out"), &running);
     }
 }
 
@@ -281,4 +284,41 @@ fn a_file_dropped_in_a_watched_folder_is_moved() {
     }
     assert_eq!(b.last_run().ok, 1);
     assert!(!b.path("in/new.txt").exists());
+}
+
+#[test]
+fn a_rule_runs_once_at_a_time() {
+    let b = Bench::new(folder_config);
+    put(&b.path("in/a.txt"), b"a");
+    let (h, key) = (b.app.handle(), format!("folder:{}", b.path("in").display()));
+    let running = Running::now(h, key.clone()).unwrap();
+
+    // The user gets an answer; nothing starts, and the undo has to wait as well.
+    let busy = "This rule is already running. Try again when it is done.";
+    assert_eq!(start_folder_rule(h, 0).unwrap_err(), busy);
+    b.state().set_undo(&key, vec![]);
+    assert_eq!(undo_last(h, &key).unwrap_err(), busy);
+
+    // A watcher waits, then handles the files that the first run may have missed.
+    let watcher = std::thread::spawn({
+        let h = h.clone();
+        move || run_now(&h, 0)
+    });
+    std::thread::sleep(Duration::from_millis(1800)); // longer than a whole run needs
+    assert!(b.path("in/a.txt").is_file() && !watcher.is_finished());
+    drop(running);
+    watcher.join().unwrap();
+    assert!(!b.path("in/a.txt").exists());
+    assert_eq!(b.state().recent_runs(10).len(), 1);
+
+    // An erase needs the drive alone too, and a rule is free again after a panic.
+    let _import = Running::now(h, run_key("CARD-1")).unwrap();
+    assert!(Running::now(h, run_key("card-1")).is_err());
+    let h2 = h.clone();
+    let died = std::thread::spawn(move || {
+        let _running = Running::now(&h2, "other".into()).unwrap();
+        panic!("a run dies");
+    });
+    assert!(died.join().is_err());
+    assert!(Running::now(h, "other".into()).is_ok());
 }
