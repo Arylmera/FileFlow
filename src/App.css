@@ -879,8 +879,8 @@ details.card-edit[open] > .card-head::before {
   stroke-width: 16;
 }
 
-.fg-edge:focus-visible .fg-hit {
-  stroke: var(--ring); /* the line alone looks the same for focus and selection */
+.fg-edge:focus-visible .fg-line {
+  stroke-width: 7; /* wider than a selected line: focus can sit on the selected flow */
 }
 
 .fg-action {
