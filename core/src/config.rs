@@ -32,7 +32,7 @@ pub struct FolderRule {
     #[serde(default)]
     pub exclude: String,
     /// Also handle files in subfolders of `watch` (the destination/archive folder is
-    /// always skipped, so a nested destination never re-triggers itself).
+    /// always skipped, so a run never moves its own output again).
     #[serde(default)]
     pub recursive: bool,
     /// Destination. Flattened so `kind` and its fields sit at the rule's top level

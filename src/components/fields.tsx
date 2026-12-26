@@ -139,9 +139,12 @@ export function DestField({
       return;
     }
     let live = true;
-    api.destWritable(value).then((w) => live && setWritable(w));
+    setWritable(null);
+    // Each check writes a probe file, so wait until the typing stops.
+    const timer = setTimeout(() => api.destWritable(value).then((w) => live && setWritable(w)), 300);
     return () => {
       live = false;
+      clearTimeout(timer);
     };
   }, [value]);
 

@@ -203,8 +203,9 @@ pub fn import_config(path: PathBuf) -> Result<Config, String> {
 }
 
 /// True if `path` (after `~` expansion) is an existing, writable directory.
-/// Drives the Cards form's live "reachable & writable?" indicator.
-#[tauri::command]
+/// Drives the rule forms' live "reachable & writable?" indicator. `async`: a share that
+/// does not answer would freeze the window.
+#[tauri::command(async)]
 pub fn dest_writable(path: String) -> bool {
     ingest::is_writable_dir(&ingest::expand(&path))
 }

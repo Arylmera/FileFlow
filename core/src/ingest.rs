@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
 
 /// A distinct capture date and how many files fall on it.
@@ -123,12 +124,15 @@ fn canon(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// True if `dir` exists and a probe file can be written + removed (touch-test).
+/// True if `dir` exists and a probe file can be written + removed (touch-test). Each check
+/// has its own file: on Windows a file that another check is removing can't be written.
 pub fn is_writable_dir(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(".fileflow-write-test");
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    let n = CHECKS.fetch_add(1, Ordering::Relaxed);
+    let probe = dir.join(format!(".fileflow-write-test-{}-{n}", std::process::id()));
     match std::fs::write(&probe, b"ok") {
         Ok(()) => {
             let _ = std::fs::remove_file(&probe);
@@ -178,6 +182,12 @@ pub fn scan_files(rule: &CardRule, volume_root: &Path) -> Vec<PathBuf> {
 /// Runs before prompting so the UI can ask for a name per date.
 pub fn scan_dates(rule: &CardRule, volume_root: &Path) -> Vec<DateGroup> {
     date_groups(&scan_files(rule, volume_root))
+}
+
+/// True when [`scan_dates`] would return a date. Stops at the first dated file, so asking
+/// "is there anything to import?" does not read the whole card.
+pub fn has_dated_files(rule: &CardRule, volume_root: &Path) -> bool {
+    scan_files(rule, volume_root).iter().any(|f| layout::capture_of(f).is_some())
 }
 
 /// Distinct capture dates (EXIF, else mtime) across a file list, sorted ascending — the

@@ -904,3 +904,30 @@ fn a_card_rule_with_every_field_set_survives_toml() {
     // Debug shows the struct itself, so a field that serde skips is seen as lost.
     assert_eq!(format!("{:?}", Config::load(&path).unwrap()), format!("{cfg:?}"));
 }
+
+#[test]
+fn writable_checks_of_one_folder_do_not_disturb_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let all_true = std::thread::scope(|s| {
+        let checks: Vec<_> =
+            (0..8).map(|_| s.spawn(|| (0..200).all(|_| fileflow_core::ingest::is_writable_dir(dir.path())))).collect();
+        checks.into_iter().all(|c| c.join().unwrap())
+    });
+    assert!(all_true, "a writable folder was reported as not writable");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a probe file was left");
+}
+
+#[test]
+fn has_dated_files_agrees_with_scan_dates() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rule(&["DCIM"], "/out", &["arw"]);
+    let agree = |expected: bool| {
+        assert_eq!(fileflow_core::ingest::has_dated_files(&r, dir.path()), expected);
+        assert_eq!(!scan_dates(&r, dir.path()).is_empty(), expected);
+    };
+    agree(false); // no source folder
+    write_file(&dir.path().join("DCIM/a.txt"), b"x", DAY_A);
+    agree(false); // nothing the rule wants
+    write_file(&dir.path().join("DCIM/a.arw"), b"x", DAY_A);
+    agree(true);
+}

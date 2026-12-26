@@ -44,15 +44,15 @@ pub fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
     };
 
     // Settle: a card's source folder can appear slightly after the mount event.
-    let mut dates = Vec::new();
+    let mut found = false;
     for _ in 0..5 {
-        dates = ingest::scan_dates(&rule, volume_root);
-        if !dates.is_empty() {
+        found = ingest::has_dated_files(&rule, volume_root);
+        if found {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    if dates.is_empty() {
+    if !found {
         // Distinguish "empty card" from "macOS blocked us reading the card".
         // (Full Disk Access is a macOS-only concept; Windows reads cards directly.)
         #[cfg(target_os = "macos")]
@@ -76,7 +76,7 @@ pub fn handle_volume(app: &AppHandle<impl Runtime>, volume_root: &Path) {
                 uuid,
                 label: rule.label.clone(),
                 volume_root: volume_root.to_path_buf(),
-                dates,
+                dates: ingest::scan_dates(&rule, volume_root),
             },
         );
         crate::show_main(app);
