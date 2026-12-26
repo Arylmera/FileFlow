@@ -81,6 +81,21 @@ body {
   flex: 1;
 }
 
+/* Narrow window: the tabs take a second line, under the name and Save. */
+@media (max-width: 620px) {
+  .topbar {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    row-gap: var(--s2);
+  }
+
+  .topbar nav {
+    order: 1;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+  }
+}
+
 .tab {
   background: transparent;
   border: none;
@@ -424,7 +439,7 @@ details.card-edit[open] > .card-head::before {
   display: grid;
   grid-template-columns: 1fr 1.4fr 1.4fr auto;
   gap: var(--s3);
-  align-items: end;
+  align-items: start;
   margin-top: var(--s3);
   padding: var(--s3);
   border: 1px solid var(--border);
@@ -433,6 +448,23 @@ details.card-edit[open] > .card-head::before {
 
 .route-row .field {
   margin: 0;
+  min-width: 0;
+}
+
+/* Level with the inputs, one label line down. */
+.route-row > button {
+  margin-top: 22px;
+}
+
+@media (max-width: 720px) {
+  .route-row {
+    grid-template-columns: 1fr;
+  }
+
+  .route-row > button {
+    margin-top: 0;
+    justify-self: start;
+  }
 }
 
 .preview {
