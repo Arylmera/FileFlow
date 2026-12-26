@@ -102,23 +102,22 @@ pub fn render(template: &str, year: &str, date: &str, name: &str) -> String {
 pub fn render_cap(template: &str, cap: &Capture, name: &str) -> String {
     // On Windows the rendered segments must also be legal NTFS/exFAT names, or the
     // path we verify against desyncs from the path the filesystem actually creates.
-    #[cfg(windows)]
-    return render_segments(template, cap, name)
-        .iter()
-        .map(|s| crate::windows::sanitize_segment(s))
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("/");
-    #[cfg(not(windows))]
-    render_segments(template, cap, name).join("/")
+    if cfg!(windows) {
+        render_cap_windows_safe(template, cap, name)
+    } else {
+        render_segments(template, cap, name).join("/")
+    }
 }
 
 /// Like [`render`], but every segment is passed through
 /// [`crate::windows::sanitize_segment`] — what [`render`] does on Windows builds.
 /// Exposed on all platforms so the behaviour is testable everywhere.
 pub fn render_windows_safe(template: &str, year: &str, date: &str, name: &str) -> String {
-    let cap = Capture { year: year.into(), date: date.into(), ..Default::default() };
-    render_segments(template, &cap, name)
+    render_cap_windows_safe(template, &Capture { year: year.into(), date: date.into(), ..Default::default() }, name)
+}
+
+fn render_cap_windows_safe(template: &str, cap: &Capture, name: &str) -> String {
+    render_segments(template, cap, name)
         .iter()
         .map(|s| crate::windows::sanitize_segment(s))
         .filter(|s| !s.is_empty())
