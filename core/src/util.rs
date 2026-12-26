@@ -218,20 +218,34 @@ fn flush(file: &Path) -> std::io::Result<()> {
         // Windows flushes only a file that is open for writing, and a copy is read-only when
         // its source is (a locked photo).
         let rights = std::fs::metadata(file)?.permissions();
-        let mut writable = rights.clone();
-        #[allow(clippy::permissions_set_readonly_false)] // that lint is about Unix
-        writable.set_readonly(false);
-        std::fs::set_permissions(file, writable)?;
+        let locked = rights.readonly();
+        if locked {
+            let mut writable = rights.clone();
+            #[allow(clippy::permissions_set_readonly_false)] // that lint is about Unix
+            writable.set_readonly(false);
+            std::fs::set_permissions(file, writable)?;
+        }
         let synced = std::fs::File::options().write(true).open(file).and_then(|f| f.sync_all());
-        std::fs::set_permissions(file, rights)?;
+        if locked {
+            std::fs::set_permissions(file, rights)?;
+        }
         synced
     };
     match synced {
-        // Some shares can't do it (macOS: ENOTSUP, EINVAL or ENOTTY). The copy did verify.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
-        Err(e) if cfg!(unix) && e.raw_os_error() == Some(25) => Ok(()),
+        Err(e) if cannot_flush(&e) => Ok(()), // the copy did verify, as before
         done => done,
     }
+}
+
+/// Some shares have no flush, and say so. That is no fault of the copy.
+fn cannot_flush(e: &std::io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    const CODES: &[i32] = &[45, 102, 22, 25]; // ENOTSUP, EOPNOTSUPP, EINVAL, ENOTTY
+    #[cfg(all(unix, not(target_os = "macos")))]
+    const CODES: &[i32] = &[95, 22, 25]; // EOPNOTSUPP, EINVAL, ENOTTY
+    #[cfg(windows)]
+    const CODES: &[i32] = &[1, 50]; // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+    e.raw_os_error().map_or(e.kind() == std::io::ErrorKind::Unsupported, |code| CODES.contains(&code))
 }
 
 fn copy_verified_with(
@@ -379,6 +393,19 @@ mod tests {
 
     fn names(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_share_without_a_flush_is_no_error_and_a_broken_disk_is() {
+        let fine = |code: i32| cannot_flush(&std::io::Error::from_raw_os_error(code));
+        #[cfg(windows)]
+        let (no_flush, broken) = ([1, 50], [5, 112, 1117]); // access denied, disk full, I/O error
+        #[cfg(target_os = "macos")]
+        let (no_flush, broken) = ([45, 102, 22, 25], [13, 28, 5]);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let (no_flush, broken) = ([95, 22, 25], [13, 28, 5]);
+        assert!(no_flush.into_iter().all(fine));
+        assert!(!broken.into_iter().any(fine));
     }
 
     #[test]
