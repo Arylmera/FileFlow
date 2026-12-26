@@ -548,6 +548,10 @@ details.card-edit[open] > .card-head::before {
   animation: backdrop-in var(--t) ease-out;
 }
 
+.modal:focus {
+  outline: none; /* it takes the focus only to hold it; its controls show theirs */
+}
+
 .modal {
   position: relative;
   z-index: var(--z-modal);
