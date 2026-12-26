@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as api from "../api";
 import type { AfterImport, AlbumMode, Config, FolderKind, FolderRule, NameMode } from "../api";
-import { CsvField, DestField, Field, Group, RegexField } from "../components/fields";
+import { ListField, DestField, Field, Group, RegexField } from "../components/fields";
 import { albumExample, folderExample } from "../lib/examples";
 import { pickFolder } from "../lib/util";
 
@@ -160,7 +160,7 @@ export function FoldersView({
             </select>
           </Field>
 
-          <CsvField
+          <ListField
             label="File types"
             help={
               rule.kind === "photos"

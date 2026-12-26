@@ -1,7 +1,7 @@
 // Shared form primitives used by every rule editor and the settings page.
 import { useEffect, useState, type ReactNode } from "react";
 import * as api from "../api";
-import { csvToList, listToCsv, pickFolder } from "../lib/util";
+import { csvToList, linesToList, listToCsv, listToLines, pickFolder } from "../lib/util";
 
 /** Labelled field with an example placeholder and a one-line "how to fill it" hint. */
 export function Field({
@@ -37,42 +37,48 @@ export function Group({ title, children }: { title: string; children: ReactNode 
 }
 
 /**
- * Comma-separated list editor. Keeps the raw typed text in local state so a trailing
- * comma/space survives — normalizing on every keystroke would strip the separator and
- * make it impossible to start a new entry.
+ * List editor in one text field: comma-separated, or one entry per line with `lines`. Keeps
+ * the raw typed text in local state so a trailing comma, space or new line survives —
+ * normalizing on every keystroke would strip the separator and make it impossible to start
+ * a new entry.
  */
-export function CsvField({
+export function ListField({
   label,
   help,
   value,
   onChange,
   placeholder,
+  lines = false,
 }: {
   label: string;
   help?: string;
   value: string[];
   onChange: (v: string[]) => void;
   placeholder?: string;
+  lines?: boolean;
 }) {
-  const [text, setText] = useState(() => listToCsv(value));
+  const toList = lines ? linesToList : csvToList;
+  const toText = lines ? listToLines : listToCsv;
+  const [text, setText] = useState(() => toText(value));
   // Re-seed when the external value diverges from what's typed — e.g. a list row is
   // removed and React reuses this instance under an index key. Compared by content so an
   // in-progress trailing comma/space (which parses to the same list) isn't clobbered.
-  const joined = value.join(",");
+  const joined = value.join("\n");
   useEffect(() => {
-    if (csvToList(text).join(",") !== joined) setText(listToCsv(value));
+    if (toList(text).join("\n") !== joined) setText(toText(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [joined]);
+  const input = {
+    placeholder,
+    value: text,
+    onChange: (e: { target: { value: string } }) => {
+      setText(e.target.value);
+      onChange(toList(e.target.value));
+    },
+  };
   return (
     <Field label={label} help={help}>
-      <input
-        placeholder={placeholder}
-        value={text}
-        onChange={(e) => {
-          setText(e.target.value);
-          onChange(csvToList(e.target.value));
-        }}
-      />
+      {lines ? <textarea rows={2} {...input} /> : <input {...input} />}
     </Field>
   );
 }

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, test } from "vitest";
+import type { Config } from "./api";
 import App from "./App";
 import { alerts, answer, answerQuestions, callsOf, card, config, folder, later, send } from "./test/backend";
 
@@ -9,6 +10,7 @@ const open = (name: string) => fireEvent.click(screen.getByRole("button", { name
 async function start(p = config({ card: [card()], folder: [folder()] })) {
   answer("get_config", p);
   render(<App />);
+  await screen.findByText("FileFlow");
   await waitFor(() => expect(screen.queryByText("No automations yet.")).toBeNull());
 }
 
@@ -129,9 +131,32 @@ test("a question that comes back is a fresh form with the reason", async () => {
   const ask = { uuid: "CARD-1", label: "Sony", files: 2, ask_erase: true, ask_eject: false, problem: "" };
   await send("drive-pending", ask);
   // The new question can arrive before the answer to the first one is confirmed.
-  answer("finish_drive", () => send("drive-pending", { ...ask, files: 1, problem: "1 file(s) could not be erased" }));
+  answer("finish_drive", async () => {
+    await new Promise((done) => setTimeout(done)); // the click is over: React allows no nested act()
+    await send("drive-pending", { ...ask, files: 1, problem: "1 file(s) could not be erased" });
+  });
   open("Erase 2 files");
   const again = await screen.findByRole<HTMLButtonElement>("button", { name: "Erase 1 file" });
   await waitFor(() => expect(again.disabled).toBe(false));
   expect(screen.getByRole("alert").textContent).toBe("1 file(s) could not be erased");
+});
+
+/** The drive rules with every rule open, as the last save got them after `edit`. */
+async function savedAfter(edit: () => void | Promise<void>) {
+  await edit();
+  open("Save changes");
+  await waitFor(() => expect(callsOf("save_config").length).toBeGreaterThan(0));
+  return callsOf("save_config").slice(-1)[0].config as Config;
+}
+
+test("Enter starts a new line in the source folders", async () => {
+  await start();
+  open("External Drive");
+  const field = screen.getByPlaceholderText<HTMLTextAreaElement>("DCIM/100MSDCF");
+  const saved = await savedAfter(() => {
+    fireEvent.change(field, { target: { value: "DCIM/A\n" } });
+    expect(field.value).toBe("DCIM/A\n");
+    fireEvent.change(field, { target: { value: "DCIM/A\nDCIM/B, C" } });
+  });
+  expect(saved.card[0].sources).toEqual(["DCIM/A", "DCIM/B, C"]);
 });

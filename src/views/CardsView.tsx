@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "../api";
 import type { CardRule, CleanupPolicy, Config, ConfigPatch, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
-import { CsvField, DestField, Field, Group, RegexField } from "../components/fields";
+import { ListField, DestField, Field, Group, RegexField } from "../components/fields";
 import { filenameExample, layoutExample } from "../lib/examples";
 
 export function CardsView({ config, patch }: { config: Config; patch: (p: ConfigPatch) => void }) {
@@ -94,22 +94,15 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
           </Group>
 
           <Group title="What to copy">
-            <Field
+            <ListField
+              lines
               label="Source folders"
               help="Folders on the drive to copy from, one per line. Use * to match a series — DCIM/1*MSDCF covers 100MSDCF, 101MSDCF, …"
-            >
-              <textarea
-                rows={2}
-                placeholder="DCIM/100MSDCF"
-                value={card.sources.join("\n")}
-                onChange={(e) =>
-                  updateCard(i, {
-                    sources: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean),
-                  })
-                }
-              />
-            </Field>
-            <CsvField
+              placeholder="DCIM/100MSDCF"
+              value={card.sources}
+              onChange={(v) => updateCard(i, { sources: v })}
+            />
+            <ListField
               label="File types"
               help="Comma-separated extensions to copy. Leave blank to copy everything."
               placeholder="arw, jpg, mp4"
@@ -270,7 +263,7 @@ function RoutesEditor({
       </p>
       {routes.map((r, i) => (
         <div key={i} className="route-row">
-          <CsvField
+          <ListField
             label="File types"
             placeholder="arw, raw"
             value={r.extensions}

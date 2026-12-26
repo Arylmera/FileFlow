@@ -1,8 +1,11 @@
 // Small shared helpers: list parsing, display formatting, and the folder picker.
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
-export const csvToList = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
+const splitList = (s: string, by: string) => s.split(by).map((x) => x.trim()).filter(Boolean);
+export const csvToList = (s: string) => splitList(s, ",");
 export const listToCsv = (l: string[]) => l.join(", ");
+export const linesToList = (s: string) => splitList(s, "\n");
+export const listToLines = (l: string[]) => l.join("\n");
 
 export const fmtCount = (n: number) => n.toLocaleString();
 
