@@ -37,4 +37,6 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Storage
 plist = "1"
 
 [dev-dependencies]
+# Mock runtime, so the flows are tested without a window.
+tauri = { version = "2", features = ["test"] }
 tempfile = "3"

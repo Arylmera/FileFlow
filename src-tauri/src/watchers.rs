@@ -26,7 +26,8 @@ use tauri_plugin_notification::NotificationExt;
 
 /// Kept in managed state purely to keep the watchers alive for the app's lifetime.
 /// `_volumes` is `None` on Windows, where drive arrivals are polled instead of watched.
-struct WatcherHandles {
+#[derive(Default)]
+pub struct WatcherHandles {
     _volumes: Option<notify::RecommendedWatcher>,
     _folders: Vec<notify::RecommendedWatcher>,
     /// Per folder rule (by index): is it being watched right now?
@@ -142,7 +143,7 @@ fn schedule_open(cfg: &AppSettings) -> bool {
 
 /// Gate for watcher-initiated work: paused → no; outside the run window / on battery →
 /// no, but remember it so [`schedule_worker`] runs it when allowed.
-fn auto_allowed(app: &AppHandle<impl Runtime>) -> bool {
+pub fn auto_allowed(app: &AppHandle<impl Runtime>) -> bool {
     let st = app.state::<AppState>();
     if st.is_paused() {
         return false;

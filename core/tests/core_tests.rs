@@ -819,3 +819,87 @@ fn capture_date_comes_from_exif_over_mtime() {
     write_file(&plain, b"not really a jpeg", DAY_A);
     assert_eq!(layout::capture_of(&plain).unwrap().date, day_of(DAY_A), "no EXIF → mtime");
 }
+
+#[test]
+fn every_destination_is_checked_before_the_card_is_read() {
+    use fileflow_core::ingest::resolve_dest;
+    use fileflow_core::Error;
+    let card = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let on_card = card.path().join("copies");
+    std::fs::create_dir(&on_card).unwrap();
+    let text = |p: &Path| p.to_str().unwrap().to_string();
+    let missing = text(&out.path().join("missing"));
+    let good = rule(&["DCIM"], &text(out.path()), &[]);
+    assert_eq!(resolve_dest(&good, card.path()).unwrap(), out.path());
+
+    // The same two refusals apply to the destination, each route, and the backup.
+    let with = |bad: &str| {
+        let mut dest = good.clone();
+        dest.dest = bad.into();
+        let mut route = good.clone();
+        route.routes = vec![Route::default(), Route { dest: bad.into(), ..Default::default() }];
+        let mut backup = good.clone();
+        backup.backup_dest = bad.into();
+        [dest, route, backup]
+    };
+    for r in with(&missing) {
+        assert!(matches!(resolve_dest(&r, card.path()), Err(Error::DestUnavailable(_))));
+    }
+    for r in with(&text(&on_card)) {
+        assert!(matches!(resolve_dest(&r, card.path()), Err(Error::DestInsideCard(_))));
+    }
+    assert!(!out.path().join("missing").exists(), "a missing root is never created");
+}
+
+#[test]
+fn space_check_adds_up_new_files_and_ignores_present_ones() {
+    use fileflow_core::ingest::{check_space, PlannedCopy};
+    use fileflow_core::util::available_space;
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big.bin");
+    let len: u64 = 256 * 1024 * 1024;
+    std::fs::File::create(&src).unwrap().set_len(len).unwrap(); // sized, never written
+    let copy_to = |name: String| PlannedCopy {
+        src: src.clone(),
+        root: dir.path().into(),
+        folder: String::new(),
+        dest_dir: dir.path().into(),
+        dest_path: dir.path().join(name),
+    };
+    check_space(&[copy_to("one.bin".into())]).unwrap();
+    // One copy more than the disk has room for, with a margin for other programs.
+    let copies = available_space(dir.path()).unwrap() * 2 / len + 2;
+    let plan: Vec<_> = (0..copies).map(|i| copy_to(format!("{i}.bin"))).collect();
+    let err = check_space(&plan).unwrap_err();
+    assert!(matches!(err, fileflow_core::Error::NoSpace { needed, .. } if needed == copies * len), "{err}");
+    // The same number of copies that are already there needs no room.
+    let present: Vec<_> = (0..copies).map(|_| copy_to("big.bin".into())).collect();
+    check_space(&present).unwrap();
+}
+
+#[test]
+fn after_import_delete_and_leave() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("a.jpg");
+    write_file(&f, b"x", DAY_A);
+    after_import(std::slice::from_ref(&f), AfterImport::Leave, dir.path()).unwrap();
+    assert!(f.exists());
+    after_import(std::slice::from_ref(&f), AfterImport::Delete, dir.path()).unwrap();
+    assert!(!f.exists());
+}
+
+#[test]
+fn a_card_rule_with_every_field_set_survives_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let mut card = rule(&["DCIM"], "~/dest", &["arw"]);
+    card.routes = vec![Route { extensions: vec!["arw".into()], dest: "~/raw".into(), layout: "RAW".into() }];
+    // These two are declared after the `routes` array of tables.
+    card.backup_dest = "~/backup".into();
+    card.raw_jpeg = RawJpeg::SkipJpeg;
+    let cfg = Config { cards: vec![card.clone(), card], ..Default::default() };
+    cfg.save(&path).unwrap();
+    // Debug shows the struct itself, so a field that serde skips is seen as lost.
+    assert_eq!(format!("{:?}", Config::load(&path).unwrap()), format!("{cfg:?}"));
+}

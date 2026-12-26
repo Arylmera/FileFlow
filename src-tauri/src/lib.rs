@@ -1,7 +1,7 @@
 mod commands;
-mod state;
+pub mod state; // `pub` for the tests in tests/
 mod volume;
-mod watchers;
+pub mod watchers; // same
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},

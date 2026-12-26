@@ -1,0 +1,256 @@
+//! Behaviour of the flows as the app runs them: files on disk, run records, events, undo.
+//!
+//! Tauri's mock runtime stands in for the window, and every path is a temporary folder.
+//! No test may call `watchers::start`, the volume or schedule workers, or `handle_volume`
+//! (they look at the computer's real drives), and every drive rule keeps `eject = "never"`
+//! or `"ask"`.
+
+use fileflow_lib::state::{AppState, RunRecord};
+use fileflow_lib::watchers::{self, auto_allowed, finish_drive, run_card_ingest, run_now, undo_last, WatcherHandles};
+use fileflow_core::config::{CardRule, Config};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use tauri::test::{mock_app, MockRuntime};
+use tauri::{App, Listener, Manager};
+
+/// A mock app on a temporary config folder, with a log of the events it emitted.
+struct Bench {
+    dir: tempfile::TempDir,
+    app: App<MockRuntime>,
+    events: Arc<Mutex<Vec<(&'static str, Value)>>>,
+}
+
+impl Bench {
+    /// `config` gets the bench's root folder and returns the config as JSON. System
+    /// notifications are always off.
+    fn new(config: impl FnOnce(&Path) -> Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["in", "out", "backup", "card/DCIM"] {
+            std::fs::create_dir_all(dir.path().join(d)).unwrap();
+        }
+        let mut cfg: Config = serde_json::from_value(config(dir.path())).unwrap();
+        cfg.app.notify = fileflow_core::config::NotifyLevel::Off;
+        let app = mock_app();
+        app.manage(AppState::new(cfg, dir.path().join("config.toml")));
+        let events: Arc<Mutex<Vec<(&'static str, Value)>>> = Arc::default();
+        for name in ["run", "activity", "progress", "drive-pending", "watch-status"] {
+            let log = events.clone();
+            app.listen_any(name, move |e| {
+                log.lock().unwrap().push((name, serde_json::from_str(e.payload()).unwrap()));
+            });
+        }
+        Bench { dir, app, events }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dir.path().join(rel)
+    }
+
+    fn state(&self) -> tauri::State<'_, AppState> {
+        self.app.state::<AppState>()
+    }
+
+    fn events(&self, name: &str) -> Vec<Value> {
+        self.events.lock().unwrap().iter().filter(|(n, _)| *n == name).map(|(_, v)| v.clone()).collect()
+    }
+
+    fn activity(&self) -> Vec<String> {
+        self.events("activity").iter().map(|a| a["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn last_run(&self) -> RunRecord {
+        self.state().recent_runs(1).pop().expect("a run was recorded")
+    }
+
+    fn ingest(&self, rule: &CardRule) {
+        run_card_ingest(self.app.handle(), rule, &self.path("card"), &BTreeMap::new(), &self.path("out"));
+    }
+}
+
+/// Write a file dated 2026-06-20 (old enough for the "still being written" check).
+fn put(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).unwrap();
+    let noon = SystemTime::UNIX_EPOCH + Duration::from_secs(1_781_956_800); // 2026-06-20 12:00 UTC
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(noon).unwrap();
+}
+
+fn folder_config(root: &Path) -> Value {
+    json!({ "folder": [{ "label": "Sorter", "watch": root.join("in"), "kind": "folder",
+                         "dest": root.join("out"), "layout": "{year}/{date}" }] })
+}
+
+fn card_rule(root: &Path, extra: Value) -> CardRule {
+    let mut rule = json!({ "uuid": "CARD-1", "label": "Sony", "sources": ["DCIM"], "layout": "{date}",
+                           "dest": root.join("out"), "cleanup": "never", "eject": "never" });
+    rule.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    serde_json::from_value(rule).unwrap()
+}
+
+#[test]
+fn folder_rule_moves_records_and_undoes() {
+    let b = Bench::new(folder_config);
+    put(&b.path("in/a.txt"), b"aaaa");
+    let key = format!("folder:{}", b.path("in").display());
+
+    run_now(b.app.handle(), 0);
+    assert!(b.path("out/2026/2026-06-20/a.txt").is_file());
+    assert!(!b.path("in/a.txt").exists());
+
+    let run = b.last_run();
+    assert_eq!((run.flow.as_str(), run.status.as_str(), run.label.as_str()), ("folder", "ok", "Sorter"));
+    assert_eq!((run.ok, run.skipped, run.failed, run.bytes), (1, 0, 0, 4));
+    assert_eq!(run.rule_key, key);
+    assert_eq!(run.source, b.path("in").display().to_string());
+    assert_eq!(run.dest, b.path("out").display().to_string());
+    assert_eq!(run.detail, format!("Sorter: moved 1 file(s), 0 failed → {}", run.dest));
+    assert_eq!(b.activity(), vec![run.detail.clone()]);
+    assert_eq!(b.events("run"), vec![serde_json::to_value(&run).unwrap()]);
+    let ticks: Vec<_> = b.events("progress").iter().map(|p| (p["done"].clone(), p["total"].clone())).collect();
+    assert_eq!(ticks, vec![(json!(0), json!(1)), (json!(1), json!(1))]);
+
+    // Undo puts the file back once, and the next run leaves it alone.
+    assert_eq!(b.state().undo_keys(), vec![key.clone()]);
+    assert_eq!(undo_last(b.app.handle(), &key).unwrap(), "undo: put back 1 file(s), 0 could not be");
+    assert!(b.path("in/a.txt").is_file());
+    assert!(undo_last(b.app.handle(), &key).is_err());
+    run_now(b.app.handle(), 0);
+    assert!(b.path("in/a.txt").is_file(), "a file put back by an undo is ignored");
+    assert_eq!(b.state().recent_runs(10).len(), 1, "a run that finds nothing is not recorded");
+}
+
+#[test]
+fn folder_rule_with_no_destination_records_a_failed_run() {
+    let b = Bench::new(folder_config);
+    std::fs::remove_dir(b.path("out")).unwrap();
+    put(&b.path("in/a.txt"), b"a");
+    run_now(b.app.handle(), 0);
+    let run = b.last_run();
+    assert_eq!((run.status.as_str(), run.ok, run.failed), ("failed", 0, 0));
+    assert!(run.detail.starts_with("destination unavailable or not writable"), "{}", run.detail);
+    assert_eq!(b.activity(), vec![format!("Sorter: {}", run.detail)]);
+    assert!(b.path("in/a.txt").is_file());
+    assert!(!b.path("out").exists(), "the destination root is never created");
+    run_now(b.app.handle(), 7); // no such rule: nothing happens
+    assert_eq!(b.state().recent_runs(10).len(), 1);
+}
+
+#[test]
+fn drive_import_copies_then_skips_what_is_already_there() {
+    let b = Bench::new(|_| json!({}));
+    let rule = card_rule(b.dir.path(), json!({}));
+    put(&b.path("card/DCIM/a.arw"), b"raw");
+    b.ingest(&rule);
+    assert_eq!(std::fs::read(b.path("out/2026-06-20/a.arw")).unwrap(), b"raw");
+    let run = b.last_run();
+    assert_eq!((run.flow.as_str(), run.status.as_str(), run.rule_key.as_str()), ("drive", "ok", "card:CARD-1"));
+    assert_eq!((run.ok, run.skipped, run.failed, run.bytes), (1, 0, 0, 3));
+    assert_eq!(run.source, "DCIM");
+
+    b.ingest(&rule);
+    assert_eq!(b.state().recent_runs(10).len(), 1, "an all-skipped import is not recorded");
+    let last = b.activity().pop().unwrap();
+    assert!(last.starts_with("0 copied, 1 skipped, 0 failed → "), "{last}");
+    assert!(b.path("card/DCIM/a.arw").is_file(), "cleanup = never keeps the drive");
+}
+
+#[test]
+fn drive_is_erased_only_when_both_copies_verified() {
+    let b = Bench::new(|_| json!({}));
+    put(&b.path("card/DCIM/a.arw"), b"raw");
+    let extra = json!({ "cleanup": "always", "backup_dest": b.path("backup") });
+    let rule = card_rule(b.dir.path(), extra);
+
+    // A file where the backup's dated folder must go: the backup copy fails.
+    std::fs::write(b.path("backup/2026-06-20"), b"in the way").unwrap();
+    b.ingest(&rule);
+    let run = b.last_run();
+    assert_eq!((run.status.as_str(), run.ok, run.failed, run.errors.len()), ("partial", 1, 1, 1));
+    assert!(run.errors[0].starts_with("a.arw: "), "{}", run.errors[0]);
+    assert!(b.path("card/DCIM/a.arw").is_file(), "one failed copy keeps the whole drive");
+
+    std::fs::remove_file(b.path("backup/2026-06-20")).unwrap();
+    b.ingest(&rule);
+    assert!(b.path("backup/2026-06-20/a.arw").is_file());
+    assert!(!b.path("card/DCIM/a.arw").exists());
+    assert_eq!(b.activity().pop().unwrap(), "erased 1 file(s) from the drive");
+}
+
+#[test]
+fn ask_first_waits_for_an_answer_and_keeps_the_files() {
+    let b = Bench::new(|_| json!({}));
+    put(&b.path("card/DCIM/a.arw"), b"raw");
+    let rule = card_rule(b.dir.path(), json!({ "cleanup": "ask", "eject": "ask" }));
+    let h = b.app.handle();
+
+    b.ingest(&rule);
+    assert_eq!(
+        b.events("drive-pending"),
+        vec![json!({ "uuid": "CARD-1", "label": "Sony", "files": 1, "ask_erase": true, "ask_eject": true })]
+    );
+    assert!(b.path("card/DCIM/a.arw").is_file());
+
+    // "Keep": found whatever the case of the id, and answered once.
+    assert_eq!(finish_drive(h, "card-1", false, false), Ok(()));
+    assert_eq!(b.activity().pop().unwrap(), "Sony: files kept on the drive");
+    assert!(finish_drive(h, "CARD-1", true, true).is_err(), "no pending import is left");
+
+    // "Erase", but the volume at that path is not that drive: nothing is touched.
+    b.ingest(&rule);
+    let err = finish_drive(h, "CARD-1", true, false).unwrap_err();
+    assert_eq!(err, "The drive is no longer connected, so nothing was erased or ejected.");
+    assert!(b.path("card/DCIM/a.arw").is_file());
+}
+
+#[test]
+fn automatic_runs_respect_pause_and_remember_held_back_work() {
+    let b = Bench::new(|_| json!({}));
+    let (h, st) = (b.app.handle(), b.state());
+    assert!(auto_allowed(h));
+    st.set_paused(true);
+    assert!(!auto_allowed(h));
+    assert!(!st.deferred.load(Ordering::Relaxed), "paused work is dropped, not held back");
+    st.set_paused(false);
+
+    // A one-minute window twelve hours from now is closed for the whole test.
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    let other_half = (now.hour() + 12) % 24;
+    {
+        let mut cfg = st.config.lock().unwrap();
+        cfg.app.run_from = format!("{other_half:02}:00");
+        cfg.app.run_until = format!("{other_half:02}:01");
+    }
+    assert!(!auto_allowed(h));
+    assert!(!auto_allowed(h));
+    assert!(st.deferred.load(Ordering::Relaxed));
+    let held = "held back until the run window opens / power is connected";
+    assert_eq!(b.activity(), vec![held.to_string()], "said once");
+}
+
+/// End to end, with a real file watcher.
+#[test]
+fn a_file_dropped_in_a_watched_folder_is_moved() {
+    let b = Bench::new(|root| {
+        let mut cfg = folder_config(root);
+        let missing = json!({ "watch": root.join("missing"), "kind": "folder", "dest": root.join("out") });
+        cfg["folder"].as_array_mut().unwrap().push(missing);
+        cfg
+    });
+    let h = b.app.handle();
+    h.manage(Mutex::new(WatcherHandles::default()));
+    watchers::rebind_folders(h);
+    assert_eq!(watchers::folder_watch_status(h), vec![true, false]);
+    assert_eq!(b.events("watch-status"), vec![json!([true, false])]);
+
+    std::fs::write(b.path("in/new.txt"), b"new").unwrap();
+    let limit = Instant::now() + Duration::from_secs(40);
+    while b.state().recent_runs(1).is_empty() && Instant::now() < limit {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(b.last_run().ok, 1);
+    assert!(!b.path("in/new.txt").exists());
+}
