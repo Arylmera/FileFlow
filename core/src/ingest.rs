@@ -554,6 +554,7 @@ fn eject_backend(volume_root: &Path) -> Result<bool> {
 
 #[cfg(target_os = "windows")]
 fn eject_backend(volume_root: &Path) -> Result<bool> {
+    use std::os::windows::process::CommandExt;
     // `E:\` → `E:` — the COM verb wants the bare drive letter.
     let letter = volume_root
         .to_string_lossy()
@@ -561,8 +562,10 @@ fn eject_backend(volume_root: &Path) -> Result<bool> {
         .to_string();
     let script = crate::windows::eject_script(&letter)
         .ok_or_else(|| Error::EjectFailed(volume_root.to_path_buf()))?;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000; // or a console flashes
     let status = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     if status.success() {
         Ok(true)

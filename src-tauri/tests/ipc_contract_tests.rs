@@ -175,3 +175,17 @@ fn every_event_is_emitted_and_heard() {
     assert!(emitted.contains("drive-pending"), "found the events: {emitted:?}");
     assert_eq!(heard, emitted);
 }
+
+/// The app has no console, so a program it starts would open one that flashes.
+#[test]
+fn powershell_never_shows_a_window() {
+    let mut found = 0;
+    for file in ["core/src/ingest.rs", "src-tauri/src/volume.rs"] {
+        for call in read(file).split("Command::new(\"powershell\")").skip(1) {
+            let chain = call.split(';').next().unwrap();
+            assert!(chain.contains(".creation_flags(CREATE_NO_WINDOW)"), "{file}: {chain}");
+            found += 1;
+        }
+    }
+    assert_eq!(found, 2);
+}
