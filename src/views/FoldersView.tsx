@@ -69,7 +69,7 @@ export function FoldersView({
       )}
 
       {config.folder.map((rule, i) => (
-        <details key={i} className="card-edit">
+        <details key={rule.id} className="card-edit">
           <summary className="card-head">
             <div>
               <strong>

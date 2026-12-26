@@ -1,4 +1,5 @@
 // Small shared helpers: list parsing, display formatting, and the folder picker.
+import { useRef } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 const splitList = (s: string, by: string) => s.split(by).map((x) => x.trim()).filter(Boolean);
@@ -37,6 +38,18 @@ export function relTime(ts: string): string {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   if (s < 604800) return `${Math.round(s / 86400)}d ago`;
   return new Date(ts).toLocaleDateString();
+}
+
+let rows = 0;
+/**
+ * React keys for the rows of a list whose items have no id. A key stays with its row when
+ * another one is removed: call `drop(i)` beside each removal, additions go at the end.
+ */
+export function useRowKeys(count: number) {
+  const keys = useRef<number[]>([]);
+  while (keys.current.length < count) keys.current.push(++rows);
+  keys.current.length = count;
+  return { keys: keys.current, drop: (i: number) => keys.current.splice(i, 1) };
 }
 
 /** Native directory picker; resolves to null when cancelled or unavailable. */

@@ -5,11 +5,16 @@ import * as api from "../api";
 import type { CardRule, CleanupPolicy, Config, ConfigPatch, EjectPolicy, NameMode, RawJpeg, Route } from "../api";
 import { ListField, DestField, Field, Group, RegexField } from "../components/fields";
 import { filenameExample, layoutExample } from "../lib/examples";
+import { useRowKeys } from "../lib/util";
 
 export function CardsView({ config, patch }: { config: Config; patch: (p: ConfigPatch) => void }) {
   const updateCard = (i: number, p: Partial<CardRule>) =>
     patch((c) => ({ card: c.card.map((r, j) => (j === i ? { ...r, ...p } : r)) }));
-  const removeCard = (i: number) => patch({ card: config.card.filter((_, j) => j !== i) });
+  const cards = useRowKeys(config.card.length);
+  const removeCard = (i: number) => {
+    cards.drop(i);
+    patch({ card: config.card.filter((_, j) => j !== i) });
+  };
   const addCard = () => patch({ card: [...config.card, api.newCard()] });
 
   // Detect fills in the ID that decides which rule may erase a drive. The rule must still be
@@ -53,7 +58,7 @@ export function CardsView({ config, patch }: { config: Config; patch: (p: Config
       )}
 
       {config.card.map((card, i) => (
-        <details key={i} className="card-edit">
+        <details key={cards.keys[i]} className="card-edit">
           <summary className="card-head">
             <div>
               <strong>{card.label || "Untitled drive"}</strong>
@@ -254,7 +259,11 @@ function RoutesEditor({
   const update = (i: number, p: Partial<Route>) =>
     onChange((all) => all.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const add = () => onChange((all) => [...all, { extensions: [], dest: "", layout: "" }]);
-  const remove = (i: number) => onChange((all) => all.filter((_, j) => j !== i));
+  const rows = useRowKeys(routes.length);
+  const remove = (i: number) => {
+    rows.drop(i);
+    onChange((all) => all.filter((_, j) => j !== i));
+  };
 
   return (
     <Group title="Split by file type (optional)">
@@ -264,7 +273,7 @@ function RoutesEditor({
         the destination above. Leave a field blank to reuse the rule's.
       </p>
       {routes.map((r, i) => (
-        <div key={i} className="route-row">
+        <div key={rows.keys[i]} className="route-row">
           <ListField
             label="File types"
             placeholder="arw, raw"

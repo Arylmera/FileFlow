@@ -219,3 +219,28 @@ test("the destination of a route shows its state and can be picked", async () =>
   });
   expect(saved.card[0].routes).toEqual([{ extensions: ["arw"], dest: "/archive", layout: "{year}" }]);
 });
+
+test("removing a rule leaves the others open or closed as they were", async () => {
+  const rules = ["A", "B", "C"];
+  const route = (x: string) => ({ extensions: [x], dest: "", layout: "" });
+  await start(
+    config({
+      card: rules.map((label) => card({ uuid: label, label, routes: label === "C" ? rules.map(route) : [] })),
+      folder: rules.map((label) => folder({ id: label, label })),
+    }),
+  );
+  for (const page of ["External Drive", "Folders"]) {
+    open(page);
+    const rule = (label: string) => screen.getByText(label, { selector: "strong" }).closest("details")!;
+    const third = rule("C");
+    rule("B").open = true;
+    fireEvent.click(within(rule("B")).getByRole("button", { name: "Remove" }));
+    expect(rule("C")).toBe(third);
+    expect([rule("A").open, rule("C").open]).toEqual([false, false]);
+  }
+  open("External Drive");
+  const routes = () => [...document.querySelectorAll<HTMLElement>(".route-row")];
+  const [first, second, last] = routes();
+  fireEvent.click(within(second).getByRole("button", { name: "Remove route" }));
+  expect(routes()).toEqual([first, last]);
+});
