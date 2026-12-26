@@ -103,8 +103,8 @@ pub fn resolve_dest(rule: &CardRule, volume_root: &Path) -> Result<PathBuf> {
             check_dest(&expand(&r.dest), volume_root)?;
         }
     }
-    if !rule.backup_dest.is_empty() {
-        check_dest(&expand(&rule.backup_dest), volume_root)?;
+    if !rule.backup_dest.trim().is_empty() {
+        check_dest(&expand(rule.backup_dest.trim()), volume_root)?;
     }
     Ok(dest)
 }

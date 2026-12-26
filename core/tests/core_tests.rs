@@ -853,6 +853,11 @@ fn every_destination_is_checked_before_the_card_is_read() {
         assert!(matches!(resolve_dest(&r, card.path()), Err(Error::DestInsideCard(_))));
     }
     assert!(!out.path().join("missing").exists(), "a missing root is never created");
+
+    // Spaces are no backup folder, here as in the plan.
+    let mut spaces = good.clone();
+    spaces.backup_dest = "  ".into();
+    assert!(resolve_dest(&spaces, card.path()).is_ok());
 }
 
 #[test]
