@@ -1060,4 +1060,9 @@ fn a_destination_around_the_watch_folder_does_not_hide_its_subfolders() {
     write_file(&watch.join("c.txt"), b"c", DAY_A);
     assert_eq!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.len(), 1);
     assert!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.is_empty());
+
+    // Also when the destination is written in another way.
+    let roundabout = watch.join("..").display().to_string();
+    rule.target = fileflow_core::config::Destination::Folder { dest: roundabout, layout: "in/{year}".into() };
+    assert!(run_folder_move(&rule, &Default::default(), |_, _| {}).unwrap().moved.is_empty());
 }

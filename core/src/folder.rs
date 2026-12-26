@@ -4,7 +4,7 @@
 use crate::config::{Destination, FolderRule};
 use crate::ingest::{canon, expand, is_writable_dir};
 use crate::photos::scan_folder_deep;
-use crate::util::{move_file, NameFilter, Stamp};
+use crate::util::{move_file, NameFilter, Stamp, same_file};
 use crate::{layout, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -106,7 +106,7 @@ pub fn run_folder_move(
         };
         let len = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
         match move_file(f, &dir.join(name)) {
-            Ok(dest) if dest == *f => {} // it was already where it belongs
+            Ok(dest) if same_file(&dest, f) => {} // it was already where it belongs
             Ok(dest) => {
                 report.bytes += len;
                 report.moved.push(Moved { src: f.clone(), dest });

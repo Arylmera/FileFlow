@@ -300,7 +300,7 @@ pub fn move_file(src: &Path, dest: &Path) -> std::io::Result<PathBuf> {
     Ok(target)
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
