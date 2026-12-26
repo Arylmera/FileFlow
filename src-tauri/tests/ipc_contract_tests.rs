@@ -216,3 +216,13 @@ fn the_window_loads_nothing_from_outside() {
         }
     }
 }
+
+/// Save itself must stay on the main thread (it changes the Dock and the tray), so the slow
+/// look at the watch folders has its own.
+#[test]
+fn save_leaves_the_watch_folders_to_another_thread() {
+    let save = between(&read("src-tauri/src/commands.rs"), "pub fn save_config(", "\n}").to_string();
+    assert!(save.contains("watchers::rebind_in_background(") && !save.contains("rebind_folders("), "{save}");
+    let rebind = between(&read("src-tauri/src/watchers.rs"), "pub fn rebind_in_background(", "\n}").to_string();
+    assert!(rebind.contains("thread::spawn(move || rebind_folders("), "{rebind}");
+}

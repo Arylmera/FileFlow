@@ -76,12 +76,12 @@ pub fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -
 #[tauri::command(async)]
 pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
     let cfg = state.snapshot();
-    let mut out: Vec<MountedCard> = volume::mounted_with_uuids()
+    let mut out: Vec<MountedCard> = volume::mounted()
         .into_iter()
-        .map(|(path, uuid)| {
+        .map(|volume::Mounted { path, uuid, name }| {
             let rule = uuid.as_deref().and_then(|u| cfg.card(u));
             MountedCard {
-                label: volume::name(&path),
+                label: name,
                 matched: rule.is_some(),
                 rule_label: rule.map(|r| r.label.clone()),
                 ejectable: !volume::is_boot_volume(&path),

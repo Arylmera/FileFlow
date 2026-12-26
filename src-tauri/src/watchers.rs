@@ -15,6 +15,7 @@ use fileflow_core::folder::nested_output;
 use fileflow_core::ingest;
 use fileflow_core::util::OWN_FILE;
 use notify::{RecursiveMode, Watcher};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -168,6 +169,7 @@ pub fn rebind_in_background(app: &AppHandle<impl Runtime>) {
     if let Some(handles) = app.try_state::<Mutex<WatcherHandles>>() {
         handles.lock().unwrap().watched.clear(); // it follows the old list
     }
+    let _ = app.emit("watch-status", Vec::<bool>::new());
     let app = app.clone();
     std::thread::spawn(move || rebind_folders(&app));
 }
@@ -187,19 +189,41 @@ pub fn rebind_folders(app: &AppHandle<impl Runtime>) {
     let _ = app.emit("watch-status", folder_watch_status(app));
 }
 
-/// Diff `/Volumes` on each poke; newly-mounted volumes are handled once.
-fn volume_worker(app: AppHandle<impl Runtime>, rx: mpsc::Receiver<()>) {
-    let mut seen = volume::mounted_volumes(); // seed: ignore already-mounted volumes
-    while rx.recv().is_ok() {
-        while rx.try_recv().is_ok() {} // coalesce an FSEvents burst
+/// List the drives on each poke, and tell the window and the worker when they changed. Apart
+/// from the worker, which is busy for as long as an import takes.
+fn volume_lister(
+    app: AppHandle<impl Runtime>,
+    pokes: mpsc::Receiver<()>,
+    mut seen: HashSet<PathBuf>,
+    changes: mpsc::Sender<HashSet<PathBuf>>,
+) {
+    while pokes.recv().is_ok() {
+        while pokes.try_recv().is_ok() {} // coalesce an FSEvents burst
         std::thread::sleep(Duration::from_millis(1500)); // let the mount settle
         let now = volume::mounted_volumes();
         if now != seen {
             let _ = app.emit("drives-changed", ());
-            // A mount/unmount can bring a watched folder (NAS share, external drive)
-            // into or out of existence — rebind so it's picked up without a restart.
-            rebind_folders(&app);
+            let _ = changes.send(now.clone());
+            seen = now;
         }
+    }
+}
+
+/// Handle each newly-mounted volume once, one import after the other.
+fn volume_worker(app: AppHandle<impl Runtime>, pokes: mpsc::Receiver<()>) {
+    let mut seen = volume::mounted_volumes(); // seed: ignore already-mounted volumes
+    let (tx, changes) = mpsc::channel();
+    {
+        let (app, seen) = (app.clone(), seen.clone());
+        std::thread::spawn(move || volume_lister(app, pokes, seen, tx));
+    }
+    while let Ok(mut now) = changes.recv() {
+        while let Ok(later) = changes.try_recv() {
+            now = later;
+        }
+        // A mount/unmount can bring a watched folder (NAS share, external drive)
+        // into or out of existence — rebind so it's picked up without a restart.
+        rebind_folders(&app);
         for v in now.difference(&seen).cloned().collect::<Vec<_>>() {
             handle_volume(&app, &v);
         }

@@ -322,8 +322,8 @@ fn a_save_does_not_wait_for_the_folders() {
     assert_eq!((b.last_run().ok, b.path("in/old.txt").exists()), (1, false));
 
     watchers::rebind_in_background(h);
-    wait_for(|| b.events("watch-status").len() == 2);
-    assert_eq!(b.events("watch-status")[1], json!([false, true]));
+    wait_for(|| b.events("watch-status").len() == 3);
+    assert_eq!(b.events("watch-status")[1..], [json!([]), json!([false, true])]);
     assert_eq!(watchers::folder_watch_status(h), vec![false, true]);
 }
 

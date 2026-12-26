@@ -5,7 +5,13 @@
 //! *structured* output — `diskutil`'s plist on macOS, `Win32_Volume` JSON on Windows —
 //! so an OS format tweak can't silently mis-match a card.
 
-pub use imp::{find_volume_by_uuid, is_boot_volume, mounted_volumes, mounted_with_uuids, name, volume_uuid};
+pub use imp::{find_volume_by_uuid, is_boot_volume, mounted, mounted_volumes, name, volume_uuid};
+
+pub struct Mounted {
+    pub path: std::path::PathBuf,
+    pub uuid: Option<String>,
+    pub name: String,
+}
 
 /// A volume that is mounted as a folder has the name of that folder.
 #[cfg(not(target_os = "windows"))]
@@ -15,6 +21,7 @@ fn folder_name(path: &std::path::Path) -> String {
 
 #[cfg(target_os = "macos")]
 mod imp {
+    use super::Mounted;
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -52,9 +59,9 @@ mod imp {
             .find(|p| volume_uuid(p).map(|u| u.eq_ignore_ascii_case(uuid)).unwrap_or(false))
     }
 
-    /// Every mounted volume with its UUID.
-    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
-        mounted_volumes().into_iter().map(|p| (p.clone(), volume_uuid(&p))).collect()
+    /// Every mounted volume.
+    pub fn mounted() -> Vec<Mounted> {
+        mounted_volumes().into_iter().map(|path| Mounted { uuid: volume_uuid(&path), name: name(&path), path }).collect()
     }
 
     /// Resolve the volume UUID for a mount path via `diskutil info -plist`.
@@ -79,13 +86,13 @@ mod imp {
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use super::Mounted;
     use fileflow_core::windows::{parse_win32_volumes, WinVolume, LIST_VOLUMES_COMMAND};
     use std::collections::HashSet;
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::ptr::null_mut;
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 
     /// `GetDriveTypeW` returns: 2 = removable (SD/USB), 3 = fixed. Declared here because
     /// windows-sys 0.59 doesn't re-export them; the values are Win32 ABI, frozen forever.
@@ -135,16 +142,7 @@ mod imp {
 
     /// The label of the drive, or its letter when it has none or can't be read.
     pub fn name(path: &Path) -> String {
-        let root = path.to_string_lossy();
-        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-        let mut label = [0u16; 261]; // MAX_PATH + 1, the size that the call asks for
-        // SAFETY: `wide` is nul-terminated, `label` has the length that is passed, and the call
-        // allows null for each answer that is not wanted.
-        let ok = unsafe {
-            GetVolumeInformationW(wide.as_ptr(), label.as_mut_ptr(), label.len() as u32, null_mut(), null_mut(), null_mut(), null_mut(), 0)
-        };
-        let len = if ok == 0 { 0 } else { label.iter().position(|c| *c == 0).unwrap_or(0) };
-        fileflow_core::windows::drive_name(&String::from_utf16_lossy(&label[..len]), &root)
+        name_in(&list_volumes(), path)
     }
 
     /// True for the Windows system drive (`%SystemDrive%`, normally `C:`). Never eject it.
@@ -164,23 +162,32 @@ mod imp {
 
     /// The volume GUID for a mount path (`E:\` → the `\\?\Volume{GUID}\` GUID).
     pub fn volume_uuid(path: &Path) -> Option<String> {
-        uuid_in(&list_volumes(), path)
+        volume_at(&list_volumes(), path).and_then(|v| v.uuid.clone())
     }
 
-    /// Every mounted volume with its UUID, from *one* query: [`list_volumes`] starts a
+    /// Every mounted volume, from *one* query: [`list_volumes`] starts a
     /// PowerShell (about 0.4 s) and already answers for all of them.
-    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+    pub fn mounted() -> Vec<Mounted> {
         let mounted = mounted_volumes(); // first: a drive that arrives now must not show without its UUID
         let volumes = list_volumes();
-        mounted.into_iter().map(|p| (p.clone(), uuid_in(&volumes, &p))).collect()
+        mounted
+            .into_iter()
+            .map(|path| Mounted {
+                uuid: volume_at(&volumes, &path).and_then(|v| v.uuid.clone()),
+                name: name_in(&volumes, &path),
+                path,
+            })
+            .collect()
     }
 
-    fn uuid_in(volumes: &[WinVolume], path: &Path) -> Option<String> {
+    fn volume_at<'a>(volumes: &'a [WinVolume], path: &Path) -> Option<&'a WinVolume> {
         let want = path.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_uppercase();
-        volumes
-            .iter()
-            .find(|v| v.drive_letter.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&want)))
-            .and_then(|v| v.uuid.clone())
+        volumes.iter().find(|v| v.drive_letter.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&want)))
+    }
+
+    fn name_in(volumes: &[WinVolume], path: &Path) -> String {
+        let label = volume_at(volumes, path).and_then(|v| v.label.as_deref()).unwrap_or_default();
+        fileflow_core::windows::drive_name(label, &path.to_string_lossy())
     }
 }
 
@@ -205,7 +212,7 @@ mod imp {
     pub fn volume_uuid(_path: &Path) -> Option<String> {
         None
     }
-    pub fn mounted_with_uuids() -> Vec<(PathBuf, Option<String>)> {
+    pub fn mounted() -> Vec<super::Mounted> {
         Vec::new()
     }
 }
