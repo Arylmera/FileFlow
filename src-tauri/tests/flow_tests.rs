@@ -7,13 +7,14 @@
 
 use fileflow_lib::flows::drive::{finish_drive, run_card_ingest, run_key};
 use fileflow_lib::flows::folder::undo_last;
+use fileflow_lib::flows::photos::import_files;
 use fileflow_lib::flows::{run_now, start_folder_rule};
 use fileflow_lib::running::Running;
 use fileflow_lib::schedule::auto_allowed;
 use fileflow_lib::state::{AppState, RunRecord};
 use fileflow_lib::watchers::{self, WatcherHandles};
 use chrono::{Local, TimeZone};
-use fileflow_core::config::{CardRule, Config};
+use fileflow_core::config::{CardRule, Config, FolderRule};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -360,4 +361,44 @@ fn a_destination_inside_the_watch_folder_does_not_wake_the_rule_for_ever() {
         std::thread::sleep(Duration::from_secs(10));
         assert_eq!(*checks.lock().unwrap(), 0, "recursive = {recursive}");
     }
+}
+
+/// A Photos rule on the bench's `in` folder, and its three files.
+fn photos_bench(extra: Value) -> (Bench, FolderRule, Vec<PathBuf>) {
+    let b = Bench::new(|_| json!({}));
+    let mut rule = json!({ "label": "Exports", "watch": b.path("in"), "kind": "photos",
+                           "archive_folder": b.path("out") });
+    rule.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let files: Vec<_> = ["a.jpg", "b.jpg", "c.jpg"].iter().map(|n| b.path("in").join(n)).collect();
+    for f in &files {
+        put(f, b"photo");
+    }
+    (b, serde_json::from_value(rule).unwrap(), files)
+}
+
+#[test]
+fn only_files_that_photos_confirmed_leave_the_watch_folder() {
+    for action in ["delete", "archive", "leave"] {
+        let (b, rule, files) = photos_bench(json!({ "after_import": action }));
+        import_files(b.app.handle(), &rule, &files, &BTreeMap::new(), |_| {
+            Ok("1 ok\n2 none\n3 error -43 gone\n".into())
+        });
+        assert_eq!(files[0].exists(), action == "leave", "{action}");
+        assert_eq!(b.path("out/a.jpg").exists(), action == "archive");
+        assert!(files[1].is_file() && files[2].is_file(), "{action}: in doubt, the file stays");
+        let run = b.last_run();
+        assert_eq!((run.status.as_str(), run.ok, run.skipped, run.failed), ("partial", 1, 1, 1));
+        assert_eq!((run.bytes, run.errors.clone()), (5, vec!["c.jpg: -43 gone".to_string()]));
+    }
+}
+
+#[test]
+fn a_file_that_changes_during_the_import_is_kept() {
+    let (b, rule, files) = photos_bench(json!({ "after_import": "delete" }));
+    import_files(b.app.handle(), &rule, &files, &BTreeMap::new(), |_| {
+        std::fs::write(&files[0], b"a newer export").unwrap();
+        Ok("1 ok\n2 ok\n3 ok\n".into())
+    });
+    assert_eq!(std::fs::read(&files[0]).unwrap(), b"a newer export");
+    assert!(!files[1].exists() && !files[2].exists());
 }

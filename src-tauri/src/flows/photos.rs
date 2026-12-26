@@ -1,13 +1,14 @@
 //! Folder → Apple Photos: import what landed in a watched folder.
 
-use crate::report::{emit_activity, folder_key, notify, Counts, RunTarget};
+use crate::report::{emit_activity, error_lines, folder_key, notify, Counts, RunTarget};
 use crate::running::Running;
 use crate::state::AppState;
 use fileflow_core::config::{AlbumMode, Destination, FolderRule};
 use fileflow_core::folder;
 use fileflow_core::ingest::{self, DateGroup};
 use fileflow_core::photos;
-use fileflow_core::util::NameFilter;
+use fileflow_core::util::{NameFilter, Stamp};
+use fileflow_core::Error;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -50,7 +51,7 @@ pub fn run_photos_flow(app: &AppHandle<impl Runtime>, index: usize, rule: &Folde
         crate::show_main(app);
         return;
     }
-    do_photos_import(app, rule, &files, &BTreeMap::new());
+    import_files(app, rule, &files, &BTreeMap::new(), photos::run_osascript);
 }
 
 /// Start the import of the watched folder at `index` with a date→name map (the confirmed
@@ -67,17 +68,20 @@ pub fn start_named_import<R: Runtime>(
         let _running = running;
         let files = photos_files(&rule);
         if !files.is_empty() {
-            do_photos_import(&app, &rule, &files, &names);
+            import_files(&app, &rule, &files, &names, photos::run_osascript);
         }
     });
     Ok(())
 }
 
-fn do_photos_import(
+/// Import `files`, then delete or archive the ones that Photos confirmed. A file that is in
+/// doubt stays where it is. `run` runs a script in Photos (the tests answer for it).
+pub fn import_files(
     app: &AppHandle<impl Runtime>,
     rule: &FolderRule,
     files: &[PathBuf],
     names: &BTreeMap<String, String>,
+    run_script: impl FnMut(&str) -> Result<String, Error>,
 ) {
     let Destination::Photos {
         album_mode,
@@ -99,19 +103,31 @@ fn do_photos_import(
         },
     };
     let run = RunTarget::folder(rule);
-    match photos::import_to_photos(files, &target, *skip_duplicates) {
+    // What each file is now: one that changes during the import is not the one Photos took.
+    let before: Vec<_> = files.iter().filter_map(|f| Some((f, Stamp::of(f).ok()?))).collect();
+    match photos::import_to_photos(files, &target, *skip_duplicates, run_script) {
         Ok(rep) => {
-            let msg = format!("imported {} file(s) → {}", rep.imported, rep.album);
-            notify(app, false, "FileFlow — Photos", &msg);
+            let (ok, skipped, failed) = (rep.imported.len(), rep.unconfirmed.len(), rep.failed.len());
+            let mut msg = format!("imported {ok} file(s) → {}", rep.album);
+            if skipped > 0 {
+                msg += &format!(", {skipped} not confirmed by Photos and left in place");
+            }
+            if failed > 0 {
+                msg += &format!(", {failed} failed");
+            }
+            notify(app, failed > 0, "FileFlow — Photos", &msg);
             emit_activity(app, "photos", &msg);
-            let bytes = files.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
-            run.finished(app, Counts { ok: rep.imported, bytes, ..Default::default() }, Vec::new(), msg);
+            let bytes = rep.imported.iter().filter_map(|f| std::fs::metadata(f).ok()).map(|m| m.len()).sum();
+            let errors = error_lines(rep.failed.iter().map(|(f, e)| (f.as_path(), e.as_str())));
+            run.finished(app, Counts { ok, skipped, failed, bytes }, errors, msg);
             let archive = ingest::expand(archive_folder);
-            if let Err(e) = photos::after_import(files, *after_import, &archive) {
+            let same = |f: &&PathBuf| before.iter().any(|(b, stamp)| b == f && stamp.matches(f));
+            let safe: Vec<PathBuf> = rep.imported.iter().filter(same).cloned().collect();
+            if let Err(e) = photos::after_import(&safe, *after_import, &archive) {
                 emit_activity(app, "photos", &format!("after-import error: {e}"));
             }
         }
-        Err(fileflow_core::Error::PhotosNotAuthorized) => {
+        Err(Error::PhotosNotAuthorized) => {
             notify(
                 app,
                 true,

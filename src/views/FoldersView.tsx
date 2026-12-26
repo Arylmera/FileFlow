@@ -303,7 +303,7 @@ function PhotosDest({
       </Group>
 
       <Group title="After importing">
-        <Field label="Exported files" help="What to do with the files once they're safely in Photos.">
+        <Field label="Exported files" help="What to do with each file once Photos confirms it. A file that Photos doesn't confirm, such as a duplicate it left out, stays in place.">
           <select
             value={rule.after_import}
             onChange={(e) => update({ after_import: e.target.value as AfterImport })}

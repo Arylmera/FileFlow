@@ -172,6 +172,7 @@ fn photos_import_is_unsupported_off_macos() {
         &[std::path::PathBuf::from("x.jpg")],
         &AlbumTarget::Library,
         true,
+        fileflow_core::photos::run_osascript,
     )
     .unwrap_err();
     assert!(matches!(err, fileflow_core::Error::PhotosUnsupported));

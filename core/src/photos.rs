@@ -82,9 +82,14 @@ pub fn scan_folder_deep(
     out
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+/// What Photos did with each file. Only `imported` is safe to delete or archive.
+#[derive(Debug, Default)]
 pub struct PhotosReport {
-    pub imported: usize,
+    /// Photos returned a new item for the file.
+    pub imported: Vec<PathBuf>,
+    /// Photos returned nothing for the file: a duplicate that it left out, or no answer.
+    pub unconfirmed: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, String)>,
     pub album: String,
 }
 
@@ -93,7 +98,9 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Build the AppleScript that imports `files` into Photos.
+/// Build the AppleScript that imports `files` into Photos, one file per `import`, so each
+/// answer belongs to one file. It returns a line per file: `n ok`, `n none` when Photos
+/// gave no item, or `n error <code> <text>` (see [`read_answers`]).
 ///
 /// Photos' `skip check duplicates` skips the *check*: `true` imports everything, so it is the
 /// opposite of our `skip_duplicates`. `album: None` imports into the library only (no album);
@@ -104,29 +111,65 @@ pub fn build_import_script(files: &[PathBuf], album: Option<&str>, skip_duplicat
         .map(|p| format!("POSIX file \"{}\"", escape(&p.to_string_lossy())))
         .collect::<Vec<_>>()
         .join(", ");
-    match album {
-        Some(album) => {
-            let album = escape(album);
+    let (prepare, into) = match album.map(escape) {
+        Some(album) => (
             format!(
-                r#"tell application "Photos"
+                r#"
   if not (exists album "{album}") then
     make new album named "{album}"
   end if
-  set theAlbum to album "{album}"
-  import {{{file_list}}} into theAlbum skip check duplicates {skip}
-end tell"#,
-                album = album,
-                file_list = file_list,
-                skip = !skip_duplicates,
-            )
-        }
-        None => format!(
-            r#"tell application "Photos"
-  import {{{file_list}}} skip check duplicates {skip}
-end tell"#,
-            file_list = file_list,
-            skip = !skip_duplicates,
+  set theAlbum to album "{album}""#
+            ),
+            " into theAlbum",
         ),
+        None => (String::new(), ""),
+    };
+    format!(
+        r#"set theFiles to {{{file_list}}}
+set theAnswers to ""
+tell application "Photos"{prepare}
+  repeat with n from 1 to count of theFiles
+    try
+      set theItems to {{}}
+      set theItems to import {{item n of theFiles}}{into} skip check duplicates {skip}
+      if (count of theItems) > 0 then
+        set theAnswers to theAnswers & n & " ok" & linefeed
+      else
+        set theAnswers to theAnswers & n & " none" & linefeed
+      end if
+    on error errorText number errorCode
+      if errorCode is {NOT_AUTHORIZED} then error errorText number errorCode
+      set theAnswers to theAnswers & n & " error " & errorCode & " " & errorText & linefeed
+    end try
+  end repeat
+end tell
+return theAnswers"#,
+        skip = !skip_duplicates,
+    )
+}
+
+/// AppleScript's error when the user did not let FileFlow control Photos.
+const NOT_AUTHORIZED: i32 = -1743;
+/// AppleScript's errors when a command gives no result at all: no item, and no failure.
+const NO_RESULT: [&str; 2] = ["-2753", "-2763"];
+
+/// Sort `files` into `report` by the answers of the script. A file without a clear `ok` is
+/// never counted as imported.
+fn read_answers(files: &[PathBuf], answers: &str, report: &mut PhotosReport) {
+    let by_number: BTreeMap<usize, &str> = answers
+        .lines()
+        .filter_map(|l| l.trim().split_once(' '))
+        .filter_map(|(n, answer)| Some((n.parse().ok()?, answer)))
+        .collect();
+    for (i, file) in files.iter().enumerate() {
+        let answer = by_number.get(&(i + 1)).copied().unwrap_or("");
+        match answer.strip_prefix("error ") {
+            _ if answer == "ok" => report.imported.push(file.clone()),
+            Some(e) if !NO_RESULT.iter().any(|code| e.starts_with(code)) => {
+                report.failed.push((file.clone(), e.to_string()));
+            }
+            _ => report.unconfirmed.push(file.clone()),
+        }
     }
 }
 
@@ -166,57 +209,67 @@ pub fn album_groups(
     groups
 }
 
-/// Apple Photos only exists on macOS; elsewhere an import fails loudly so a Photos
-/// rule can never silently strand files (the caller surfaces the error).
+/// Run a script and return what it prints. Apple Photos only exists on macOS; elsewhere an
+/// import fails loudly so a Photos rule can never silently strand files.
 #[cfg(not(target_os = "macos"))]
-fn run_osascript(_script: &str) -> Result<()> {
+pub fn run_osascript(_script: &str) -> Result<String> {
     Err(Error::PhotosUnsupported)
 }
 
 #[cfg(target_os = "macos")]
-fn run_osascript(script: &str) -> Result<()> {
+pub fn run_osascript(script: &str) -> Result<String> {
     let out = Command::new("osascript").arg("-e").arg(script).output()?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        if stderr.contains("-1743") || stderr.to_lowercase().contains("not authorized") {
+        if stderr.contains(&NOT_AUTHORIZED.to_string()) || stderr.to_lowercase().contains("not authorized") {
             return Err(Error::PhotosNotAuthorized);
         }
         return Err(Error::Osascript(stderr.trim().to_string()));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Import `files` into Photos per `target`, creating albums as needed.
+/// Import `files` into Photos per `target`, creating albums as needed. `run` runs a script
+/// and returns its answer ([`run_osascript`]; the tests play Photos themselves).
 pub fn import_to_photos(
     files: &[PathBuf],
     target: &AlbumTarget,
     skip_duplicates: bool,
+    mut run: impl FnMut(&str) -> Result<String>,
 ) -> Result<PhotosReport> {
+    let mut report = PhotosReport::default();
     if files.is_empty() {
-        return Ok(PhotosReport { imported: 0, album: String::new() });
+        return Ok(report);
     }
+    let mut import = |files: &[PathBuf], album: Option<&str>| -> Result<()> {
+        let answers = run(&build_import_script(files, album, skip_duplicates))?;
+        read_answers(files, &answers, &mut report);
+        Ok(())
+    };
     let album = match target {
         AlbumTarget::Library => {
-            run_osascript(&build_import_script(files, None, skip_duplicates))?;
+            import(files, None)?;
             "library".to_string()
         }
         AlbumTarget::Fixed(name) => {
-            run_osascript(&build_import_script(files, Some(name), skip_duplicates))?;
+            import(files, Some(name))?;
             name.clone()
         }
         AlbumTarget::Template { template, names } => {
             let groups = album_groups(files, template, names);
             let albums: Vec<String> = groups.keys().cloned().collect();
             for (album, group) in &groups {
-                run_osascript(&build_import_script(group, Some(album), skip_duplicates))?;
+                import(group, Some(album))?;
             }
             format!("{} album(s): {}", albums.len(), albums.join(", "))
         }
     };
-    Ok(PhotosReport { imported: files.len(), album })
+    report.album = album;
+    Ok(report)
 }
 
-/// Apply the post-import policy to the source export files (only after a successful import).
+/// Apply the post-import policy to source files. Give it only files that Photos confirmed
+/// ([`PhotosReport::imported`]).
 pub fn after_import(files: &[PathBuf], action: AfterImport, archive_dir: &Path) -> Result<()> {
     match action {
         AfterImport::Leave => Ok(()),

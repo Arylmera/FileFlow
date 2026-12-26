@@ -396,7 +396,7 @@ fn photos_script_sets_skip_flag_and_escapes() {
 fn photos_library_script_has_no_album() {
     let files = vec![PathBuf::from("/a/b.jpg")];
     let s = build_import_script(&files, None, true);
-    assert!(s.contains("import {"));
+    assert!(s.contains("to import {item n of theFiles} skip"), "{s}");
     assert!(s.contains("skip check duplicates false"));
     assert!(!s.contains("into theAlbum"), "library import must not target an album");
     assert!(!s.contains("make new album"));
@@ -964,4 +964,24 @@ fn cleanup_keeps_a_file_that_changed_since_it_was_copied() {
     assert_eq!(done.deleted, vec![same]);
     assert_eq!(done.failed.len(), 1);
     assert_eq!(std::fs::read(&new).unwrap(), b"other");
+}
+
+#[test]
+fn only_a_clear_answer_of_photos_counts_as_imported() {
+    use fileflow_core::photos::{import_to_photos, AlbumTarget};
+    let files: Vec<PathBuf> = (1..=7).map(|n| PathBuf::from(format!("/in/{n}.jpg"))).collect();
+    // 1 imported, 2 a duplicate, 3 refused, 4 and 5 gave no result, 6 is garbled, 7 has no line.
+    let answers = "1 ok\n2 none\n3 error -43 File not found\n4 error -2753 no value\n5 error -2763 no result\n6 okay\n\n";
+    let library = AlbumTarget::Library;
+    let rep = import_to_photos(&files, &library, true, |script| {
+        assert!(script.contains("if errorCode is -1743 then error"), "a refusal must stop the script");
+        Ok(answers.to_string())
+    })
+    .unwrap();
+    assert_eq!(rep.imported, files[..1]);
+    assert_eq!(rep.failed, [(files[2].clone(), "-43 File not found".to_string())]);
+    assert_eq!(rep.unconfirmed, [&files[1..2], &files[3..]].concat());
+
+    let silent = import_to_photos(&files, &library, true, |_| Ok(String::new())).unwrap();
+    assert!(silent.imported.is_empty() && silent.unconfirmed.len() == 7, "no answer confirms nothing");
 }
