@@ -96,6 +96,11 @@ export default function App() {
   // "Import now" and "Run now" for a drive. Reading the dates for the names takes a while on
   // a full card and the window stays live, so one request runs at a time.
   async function importDrive(uuid: string, label: string, withNames: boolean) {
+    if (dirty) {
+      // The name question would follow the edits, and the import the saved rule.
+      alert("Save your changes first.");
+      return;
+    }
     if (!withNames) return api.runIngestNow(uuid, {});
     if (preparingRef.current) return;
     preparingRef.current = true;

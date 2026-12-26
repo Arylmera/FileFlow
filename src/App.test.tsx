@@ -314,3 +314,14 @@ test("an empty drive says so and opens no form", async () => {
   await waitFor(() => expect(alerts()).toEqual(["Sony: no files found to import."]));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+test("a drive is not imported with rules that are not saved", async () => {
+  await start();
+  answer("list_mounted_cards", [mounted]);
+  open("External Drive");
+  fireEvent.click(screen.getByLabelText("Ask me for a name before importing"));
+  open("Devices");
+  fireEvent.click(await screen.findByRole("button", { name: "Import now" }));
+  await waitFor(() => expect(alerts()).toEqual(["Save your changes first."]));
+  expect([...callsOf("run_ingest_now"), ...callsOf("prepare_ingest")]).toEqual([]);
+});
