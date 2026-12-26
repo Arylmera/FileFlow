@@ -441,7 +441,7 @@ details.card-edit[open] > .card-head::before {
 /* One split-by-extension route: extensions + dest + layout + remove, boxed together. */
 .route-row {
   display: grid;
-  grid-template-columns: 1fr 1.4fr 1.4fr auto;
+  grid-template-columns: 1fr 2fr; /* two lines: the destination has a button beside it */
   gap: var(--s3);
   align-items: start;
   margin-top: var(--s3);
@@ -458,6 +458,7 @@ details.card-edit[open] > .card-head::before {
 /* Level with the inputs, one label line down. */
 .route-row > button {
   margin-top: 22px;
+  justify-self: start;
 }
 
 @media (max-width: 720px) {
@@ -467,7 +468,6 @@ details.card-edit[open] > .card-head::before {
 
   .route-row > button {
     margin-top: 0;
-    justify-self: start;
   }
 }
 
