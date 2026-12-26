@@ -231,6 +231,9 @@ pub fn run_osascript(script: &str) -> Result<String> {
 
 /// Import `files` into Photos per `target`, creating albums as needed. `run` runs a script
 /// and returns its answer ([`run_osascript`]; the tests play Photos themselves).
+///
+/// An album that fails takes only its own files with it: the report keeps what the others
+/// imported. It is an error only when no file got an answer.
 pub fn import_to_photos(
     files: &[PathBuf],
     target: &AlbumTarget,
@@ -241,31 +244,45 @@ pub fn import_to_photos(
     if files.is_empty() {
         return Ok(report);
     }
-    let mut import = |files: &[PathBuf], album: Option<&str>| -> Result<()> {
-        let answers = run(&build_import_script(files, album, skip_duplicates))?;
-        read_answers(files, &answers, &mut report);
-        Ok(())
+    let mut error = None;
+    let mut import = |files: &[PathBuf], album: Option<&str>| {
+        // Without the permission no album can work: don't ask Photos again for each one.
+        let answers = match &error {
+            Some(e @ Error::PhotosNotAuthorized) => Err(e.to_string()),
+            _ => run(&build_import_script(files, album, skip_duplicates)).map_err(|e| {
+                let text = e.to_string();
+                error = Some(e);
+                text
+            }),
+        };
+        match answers {
+            Ok(answers) => read_answers(files, &answers, &mut report),
+            Err(e) => report.failed.extend(files.iter().map(|f| (f.clone(), e.clone()))),
+        }
     };
     let album = match target {
         AlbumTarget::Library => {
-            import(files, None)?;
+            import(files, None);
             "library".to_string()
         }
         AlbumTarget::Fixed(name) => {
-            import(files, Some(name))?;
+            import(files, Some(name));
             name.clone()
         }
         AlbumTarget::Template { template, names } => {
             let groups = album_groups(files, template, names);
             let albums: Vec<String> = groups.keys().cloned().collect();
             for (album, group) in &groups {
-                import(group, Some(album))?;
+                import(group, Some(album));
             }
             format!("{} album(s): {}", albums.len(), albums.join(", "))
         }
     };
     report.album = album;
-    Ok(report)
+    match error {
+        Some(e) if report.imported.is_empty() && report.unconfirmed.is_empty() => Err(e),
+        _ => Ok(report),
+    }
 }
 
 /// Apply the post-import policy to source files. Give it only files that Photos confirmed

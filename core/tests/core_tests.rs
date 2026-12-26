@@ -985,3 +985,41 @@ fn only_a_clear_answer_of_photos_counts_as_imported() {
     let silent = import_to_photos(&files, &library, true, |_| Ok(String::new())).unwrap();
     assert!(silent.imported.is_empty() && silent.unconfirmed.len() == 7, "no answer confirms nothing");
 }
+
+#[test]
+fn an_album_that_fails_does_not_undo_the_others() {
+    use fileflow_core::photos::{import_to_photos, AlbumTarget};
+    use fileflow_core::Error;
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<_> = [DAY_A, DAY_B].iter().map(|day| dir.path().join(format!("{day}.jpg"))).collect();
+    write_file(&files[0], b"x", DAY_A);
+    write_file(&files[1], b"x", DAY_B);
+    let by_date = AlbumTarget::Template { template: "{date}".into(), names: BTreeMap::new() };
+
+    // Either album can be the bad one: the other keeps its result.
+    for bad in 0..2 {
+        let mut calls = 0;
+        let rep = import_to_photos(&files, &by_date, true, |script| {
+            calls += 1;
+            if script.contains(&format!("{}", files[bad].display()).replace('\\', "\\\\")) {
+                return Err(Error::Osascript("album is locked".into()));
+            }
+            Ok("1 ok\n".into())
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(rep.imported, [files[1 - bad].clone()]);
+        assert_eq!(rep.failed.len(), 1);
+        assert_eq!(rep.failed[0].0, files[bad]);
+        assert!(rep.failed[0].1.contains("album is locked"));
+    }
+
+    // Nothing got through: that is an error, and a missing permission is asked for only once.
+    let mut calls = 0;
+    let refused = import_to_photos(&files, &by_date, true, |_| {
+        calls += 1;
+        Err(Error::PhotosNotAuthorized)
+    });
+    assert!(matches!(refused, Err(Error::PhotosNotAuthorized)));
+    assert_eq!(calls, 1);
+}
