@@ -5,6 +5,7 @@ use crate::running::{folder_lock, Running};
 use crate::state::AppState;
 use fileflow_core::config::FolderRule;
 use fileflow_core::folder::{self, Moved};
+use fileflow_core::util::Stamp;
 use std::collections::HashSet;
 use std::path::Path;
 use tauri::{AppHandle, Manager, Runtime};
@@ -44,9 +45,10 @@ pub fn undo_last(app: &AppHandle<impl Runtime>, rule_key: &str) -> Result<String
     let rule = st.snapshot().folders.into_iter().find(|r| folder_key(r) == rule_key);
     let _running = Running::now(app, rule.as_ref().map_or_else(|| rule_key.to_string(), folder_lock))?;
     let moves = st.last_move(rule_key).ok_or("there is no move to undo for this rule")?;
-    st.add_ignored(moves.iter().map(|m| m.src.clone()));
+    // What each file is now is what it will be once it is back: a move keeps size and date.
+    st.add_ignored(moves.iter().filter_map(|m| Some((m.src.clone(), Stamp::of(&m.dest).ok()?))));
     let rep = folder::undo_moves(&moves);
-    st.add_ignored(rep.moved.iter().map(|m| m.dest.clone())); // de-collided names, if any
+    st.add_ignored(rep.moved.iter().filter_map(|m| Some((m.dest.clone(), Stamp::of(&m.dest).ok()?)))); // de-collided names, if any
     // A file that failed stays undoable (its disk may be away), unless it is gone for good.
     let gone = |m: &Moved| !m.dest.exists() && m.dest.parent().is_some_and(Path::is_dir);
     let failed: HashSet<_> = rep.failed.iter().map(|f| &f.src).collect();

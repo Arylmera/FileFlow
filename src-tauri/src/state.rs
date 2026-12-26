@@ -5,8 +5,8 @@ use crate::rule_ids;
 use fileflow_core::config::{CardRule, Config};
 use fileflow_core::folder::Moved;
 use fileflow_core::ingest::IngestReport;
-use fileflow_core::util::{keep_aside, write_atomic};
-use serde::{Deserialize, Serialize};
+use fileflow_core::util::{keep_aside, write_atomic, Stamp};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -66,7 +66,22 @@ pub struct MonthStats {
 #[derive(Default, Serialize, Deserialize)]
 pub struct UndoStore {
     pub batches: HashMap<String, Vec<Moved>>, // rule_key -> last move
-    pub ignored: HashSet<PathBuf>,
+    #[serde(deserialize_with = "ignored_files")]
+    pub ignored: HashMap<PathBuf, Stamp>,
+}
+
+/// Older versions stored only the paths. Such a file counts as put back the way it is now.
+fn ignored_files<'de, D: Deserializer<'de>>(from: D) -> Result<HashMap<PathBuf, Stamp>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Paths(Vec<PathBuf>),
+        Stamps(HashMap<PathBuf, Stamp>),
+    }
+    Ok(match Stored::deserialize(from)? {
+        Stored::Paths(paths) => paths.into_iter().filter_map(|p| Some((p.clone(), Stamp::of(&p).ok()?))).collect(),
+        Stored::Stamps(stamps) => stamps,
+    })
 }
 
 /// A drive that imported cleanly and is waiting for the user to answer an "Ask first"
@@ -221,17 +236,17 @@ impl AppState {
         self.undo.lock().unwrap().batches.keys().cloned().collect()
     }
 
-    /// Paths the folder watcher must leave alone (files an undo put back).
-    pub fn ignored(&self) -> HashSet<PathBuf> {
+    /// Files the folder watcher must leave alone (an undo put them back).
+    pub fn ignored(&self) -> HashMap<PathBuf, Stamp> {
         self.undo.lock().unwrap().ignored.clone()
     }
 
-    /// Add paths to the ignore set. Entries for files that have since gone (the user
-    /// moved or deleted them) are pruned first — before, not after, so paths an undo
+    /// Add files to the ignore set. Entries for files that have since gone or changed (the
+    /// user moved, deleted or replaced them) are pruned first — before, not after, so paths an undo
     /// is *about* to restore can be registered ahead of the files arriving.
-    pub fn add_ignored(&self, paths: impl IntoIterator<Item = PathBuf>) {
+    pub fn add_ignored(&self, paths: impl IntoIterator<Item = (PathBuf, Stamp)>) {
         let mut u = self.undo.lock().unwrap();
-        u.ignored.retain(|p| p.exists());
+        u.ignored.retain(|p, stamp| stamp.matches(p));
         u.ignored.extend(paths);
         self.save_undo(&u);
     }
@@ -398,18 +413,31 @@ mod tests {
         std::fs::write(&kept, b"x").unwrap();
         let state = AppState::new(Config::default(), cfg_path.clone());
         state.set_undo("folder:/w", vec![Moved { src: "/a".into(), dest: "/b".into() }]);
-        state.add_ignored([kept.clone(), dir.path().join("gone.jpg")]);
+        let stamp = Stamp::of(&kept).unwrap();
+        state.add_ignored([(kept.clone(), stamp), (dir.path().join("gone.jpg"), stamp)]);
 
         let reloaded = AppState::new(Config::default(), cfg_path);
         assert_eq!(reloaded.undo_keys(), vec!["folder:/w".to_string()]);
         assert_eq!(reloaded.ignored().len(), 2, "persisted, incl. a not-yet-restored path");
         reloaded.add_ignored([]);
-        assert_eq!(reloaded.ignored(), HashSet::from([kept]), "vanished paths pruned on the next add");
+        assert_eq!(reloaded.ignored(), HashMap::from([(kept.clone(), stamp)]), "vanished paths pruned on the next add");
         let batch = reloaded.last_move("folder:/w").unwrap();
         reloaded.finish_undo("folder:/w", batch.clone());
         assert_eq!(reloaded.last_move("folder:/w"), Some(batch), "what is left can be tried again");
         reloaded.finish_undo("folder:/w", vec![]);
         assert!(reloaded.last_move("folder:/w").is_none(), "a complete undo is one-shot");
+    }
+
+    #[test]
+    fn the_ignored_files_of_an_older_version_are_still_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let kept = dir.path().join("kept.jpg");
+        std::fs::write(&kept, b"x").unwrap();
+        let old = serde_json::json!({ "batches": {}, "ignored": [kept, dir.path().join("gone.jpg")] });
+        std::fs::write(dir.path().join("undo.json"), old.to_string()).unwrap();
+        let (state, problems) = AppState::open(dir.path().join("config.toml"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(state.ignored(), HashMap::from([(kept.clone(), Stamp::of(&kept).unwrap())]));
     }
 
     fn names(dir: &Path) -> Vec<String> {

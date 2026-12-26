@@ -130,6 +130,16 @@ fn folder_rule_moves_records_and_undoes() {
     run_now(b.app.handle(), 0);
     assert!(b.path("in/a.txt").is_file(), "a file put back by an undo is ignored");
     assert_eq!(b.state().recent_runs(10).len(), 1, "a run that finds nothing is not recorded");
+
+    // A new file that takes over the name is handled, whether its size or only its date differs.
+    put(&b.path("in/a.txt"), b"a new file");
+    run_now(b.app.handle(), 0);
+    assert!(!b.path("in/a.txt").exists());
+    undo_last(b.app.handle(), &key).unwrap();
+    let later = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(b.path("in/a.txt")).unwrap().set_modified(later).unwrap();
+    run_now(b.app.handle(), 0);
+    assert!(!b.path("in/a.txt").exists());
 }
 
 #[test]

@@ -4,10 +4,10 @@
 use crate::config::{Destination, FolderRule};
 use crate::ingest::{canon, expand, is_writable_dir};
 use crate::photos::scan_folder_deep;
-use crate::util::{move_file, NameFilter};
+use crate::util::{move_file, NameFilter, Stamp};
 use crate::{layout, Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,11 +65,12 @@ pub fn nested_output(rule: &FolderRule) -> Vec<PathBuf> {
 /// stub; same rule as card ingest). The scan is top-level only unless the rule is
 /// `recursive`; either way the destination folder itself is never scanned.
 ///
-/// `ignore` holds paths to leave alone (files the user just put back with an undo).
+/// `ignore` holds files to leave alone, because the user just put them back with an undo. A
+/// new or changed file under such a name is handled like any other.
 /// `on_progress(done, total)` reports per-file progress (see [`crate::ingest::run_ingest`]).
 pub fn run_folder_move(
     rule: &FolderRule,
-    ignore: &HashSet<PathBuf>,
+    ignore: &HashMap<PathBuf, Stamp>,
     mut on_progress: impl FnMut(usize, usize),
 ) -> Result<MoveReport> {
     let Destination::Folder { dest, layout } = &rule.target else {
@@ -85,7 +86,7 @@ pub fn run_folder_move(
     let filter = NameFilter::compile_or_deny(&rule.include, &rule.exclude);
     let files: Vec<PathBuf> = scan_folder_deep(&src, &rule.extensions, &filter, rule.recursive, &skip_dirs(rule))
         .into_iter()
-        .filter(|f| !ignore.contains(f))
+        .filter(|f| !ignore.get(f).is_some_and(|put_back| put_back.matches(f)))
         .collect();
     if files.is_empty() {
         return Ok(report);

@@ -694,7 +694,7 @@ fn folder_move_undo_puts_files_back_and_ignore_skips_them() {
     let back = undo_moves(&report.moved);
     assert!(back.failed.is_empty() && a.exists(), "file restored to its source");
 
-    let ignore: std::collections::HashSet<PathBuf> = [a.clone()].into();
+    let ignore = [(a.clone(), fileflow_core::util::Stamp::of(&a).unwrap())].into();
     let again = run_folder_move(&rule, &ignore, |_, _| {}).unwrap();
     assert!(again.moved.is_empty() && a.exists(), "an undone file isn't moved again");
 }
