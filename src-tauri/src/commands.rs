@@ -71,7 +71,8 @@ pub fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -
     Ok(())
 }
 
-#[tauri::command]
+// `async`: off the main thread, so a slow drive query does not freeze the window.
+#[tauri::command(async)]
 pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
     let cfg = state.snapshot();
     let mut out: Vec<MountedCard> = volume::mounted_with_uuids()
@@ -97,8 +98,8 @@ pub fn list_mounted_cards(state: State<AppState>) -> Vec<MountedCard> {
 }
 
 /// Resolve + pre-flight the destination and return the distinct capture dates,
-/// so the UI can show the naming form.
-#[tauri::command]
+/// so the UI can show the naming form. `async`: it reads the date of every file.
+#[tauri::command(async)]
 pub fn prepare_ingest(state: State<AppState>, uuid: String) -> Result<Vec<DateGroup>, String> {
     let (rule, volume_root, _) = resolve_card(&state, &uuid)?;
     Ok(ingest::scan_dates(&rule, &volume_root))
