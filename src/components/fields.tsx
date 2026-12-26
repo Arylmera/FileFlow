@@ -83,6 +83,10 @@ export function ListField({
   );
 }
 
+/** Rust's inline flags, `(?i)` and `(?i:…)`: valid at save time, unknown to JavaScript. */
+const withoutFlags = (pattern: string) =>
+  pattern.replace(/\(\?[a-zA-Z-]+\)/g, "").replace(/\(\?[a-zA-Z-]+:/g, "(?:");
+
 /**
  * Single-pattern regex editor with an inline validity check. The authoritative
  * validation is server-side (save_config uses Rust's regex engine, which differs
@@ -104,7 +108,7 @@ export function RegexField({
   let err: string | null = null;
   if (value) {
     try {
-      new RegExp(value);
+      new RegExp(withoutFlags(value));
     } catch (e) {
       err = (e as Error).message;
     }

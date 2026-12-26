@@ -160,3 +160,17 @@ test("Enter starts a new line in the source folders", async () => {
   });
   expect(saved.card[0].sources).toEqual(["DCIM/A", "DCIM/B, C"]);
 });
+
+test("a filter with (?i), as the help suggests, is not marked as invalid", async () => {
+  await start();
+  open("External Drive");
+  const type = (value: string) => fireEvent.change(screen.getByPlaceholderText("^IMG_\\d+"), { target: { value } });
+  for (const good of ["(?i)^img_\\d+", "^(?i:img)_", "a(?:b|c)"]) {
+    type(good);
+    expect(screen.queryByText("invalid"), good).toBeNull();
+  }
+  for (const bad of ["(?i)(", "[a"]) {
+    type(bad);
+    expect(screen.getByText("invalid"), bad).toBeTruthy();
+  }
+});
