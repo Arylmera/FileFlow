@@ -183,7 +183,7 @@ button.save:not(:disabled) {
 button.primary:hover:not(:disabled),
 button.save:hover:not(:disabled) {
   background: var(--accent);
-  filter: brightness(1.07);
+  filter: brightness(0.96); /* darker: lighter drops Daylight below AA */
 }
 
 button.save:disabled {
@@ -199,6 +199,7 @@ button.danger {
 }
 
 button.danger:hover:not(:disabled) {
+  background: var(--surface); /* the hover tint takes --warn below AA in Fjord */
   border-color: var(--warn);
 }
 
@@ -340,7 +341,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .list li:hover {
-  background: var(--hover);
+  background: var(--surface); /* not --hover: rows hold muted and warn text (AA) */
 }
 
 .card-edit {
@@ -935,6 +936,10 @@ details.card-edit[open] > .card-head::before {
   gap: 6px;
   padding: var(--s2);
   text-align: left;
+}
+
+.theme-card:hover:not(:disabled) {
+  background: var(--surface); /* muted text on it (AA); the border shows the hover */
 }
 
 .theme-card.on {

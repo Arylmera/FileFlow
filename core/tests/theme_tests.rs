@@ -58,6 +58,8 @@ fn contrast(a: Rgb, b: Rgb) -> f64 {
 fn text_meets_aa_in_every_theme() {
     assert!((contrast(hex("#000000"), hex("#ffffff")) - 21.0).abs() < 0.01);
     let css = read("theme.css");
+    assert_eq!(css.matches(":root[data-theme=\"").count(), THEMES.len(), "a theme is not checked");
+    let hover_factor = primary_hover_brightness();
     let mut low = Vec::new();
     for name in THEMES {
         let t = theme(&css, name);
@@ -76,6 +78,13 @@ fn text_meets_aa_in_every_theme() {
             ("accent-text on surface (group title)", c("accent-text"), surface),
             ("accent-text on soft (active tab)", c("accent-text"), on_soft),
             ("on-accent on accent (primary button)", c("on-accent"), c("accent")),
+            (
+                "on-accent on hovered accent",
+                c("on-accent").map(|x| x * hover_factor),
+                c("accent").map(|x| x * hover_factor),
+            ),
+            ("text on hover over bg", c("text"), over(&t["hover"], bg)),
+            ("text on hover over surface", c("text"), over(&t["hover"], surface)),
             ("ok on surface (lane health)", c("ok"), surface),
             ("warn on bg (failed run)", c("warn"), bg),
             ("warn on surface (lane health)", c("warn"), surface),
@@ -95,11 +104,48 @@ fn text_meets_aa_in_every_theme() {
     assert!(low.is_empty(), "below {AA_TEXT}:\n{}", low.join("\n"));
 }
 
+/// The `filter: brightness(x)` of the hovered primary button; it dims its text as well.
+fn primary_hover_brightness() -> f64 {
+    let css = read("App.css");
+    let rule = css.split("button.primary:hover").nth(1).unwrap().split('}').next().unwrap();
+    let factor = rule.split("brightness(").nth(1).unwrap().split(')').next().unwrap();
+    let factor = factor.parse().unwrap();
+    assert!(factor <= 1.0, "a lighter hover would need clamping here");
+    factor
+}
+
+/// The pairs above only hold while App.css uses the tokens for what they are made for.
+#[test]
+fn component_styles_use_the_text_tokens() {
+    let css = read("App.css");
+    let mut white = Vec::new();
+    for rule in css.split('}') {
+        let (selector, body) = rule.split_once('{').unwrap_or((rule, ""));
+        let selector = selector.lines().last().unwrap_or("").trim();
+        for line in body.lines().map(str::trim) {
+            assert_ne!(line, "color: var(--accent);", "{selector}: use --accent-text");
+            if line.contains(": #") {
+                assert_eq!(line, "color: #fff;", "{selector}: raw colour");
+                white.push(selector.to_string());
+            }
+        }
+    }
+    assert_eq!(white, [".badge.drive", ".badge.photos", ".badge.folder"]);
+}
+
 #[test]
 fn copied_colours_agree() {
     let css = read("theme.css");
     // The first frame in an OS dark mode uses its own copy of Midnight.
     assert_eq!(theme(&css, "midnight"), tokens(&css, ":root:not([data-theme]) {"));
+
+    // The "System" swatch shows Daylight and Midnight, half each.
+    let (day, night) = (theme(&css, "daylight"), theme(&css, "midnight"));
+    let system = read("theme.ts");
+    for token in ["bg", "surface", "accent", "text"] {
+        let half = format!("{token}: split(\"{}\", \"{}\")", day[token], night[token]);
+        assert!(system.contains(&half), "system: theme.ts has no `{half}`");
+    }
 
     // Each theme fills the same tokens, and its picker swatch shows its own colours.
     let picker = read("theme.ts");
