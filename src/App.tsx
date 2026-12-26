@@ -102,7 +102,8 @@ export default function App() {
     setPreparing(label);
     try {
       const dates = await api.prepareIngest(uuid);
-      askNames({ kind: "card", uuid, label, dates });
+      if (dates.length === 0) alert(`${label || "Drive"}: no files found to import.`);
+      else askNames({ kind: "card", uuid, label, dates });
     } finally {
       preparingRef.current = false;
       setPreparing(null);

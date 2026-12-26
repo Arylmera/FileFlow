@@ -302,3 +302,15 @@ test("a double click starts one import, and after an error it can be tried again
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(callsOf("run_ingest_now")).toHaveLength(2);
 });
+
+const mounted = { label: "SD", path: "E:\\", uuid: "CARD-1", matched: true, rule_label: "Sony", ejectable: true };
+
+test("an empty drive says so and opens no form", async () => {
+  await start();
+  answer("list_mounted_cards", [mounted]);
+  answer("prepare_ingest", []);
+  open("Devices");
+  fireEvent.click(await screen.findByRole("button", { name: "Import now" }));
+  await waitFor(() => expect(alerts()).toEqual(["Sony: no files found to import."]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
