@@ -2,7 +2,8 @@
 //! once-a-minute check for work that was held back.
 //!
 //! Each folder rule and the drive list have one worker thread, fed by an mpsc channel,
-//! so one event can't start an overlapping run of its own rule.
+//! so two events can't start overlapping runs of one rule. "Run now" and the schedule
+//! worker call the flows from their own threads and are not part of that.
 
 use crate::flows::drive::handle_volume;
 use crate::flows::run_now;

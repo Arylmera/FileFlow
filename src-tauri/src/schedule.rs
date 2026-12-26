@@ -14,7 +14,7 @@ pub fn schedule_open(cfg: &AppSettings) -> bool {
 }
 
 /// Gate for watcher-initiated work: paused → no; outside the run window / on battery →
-/// no, but remember it so [`schedule_worker`] runs it when allowed.
+/// no, but remember it so the schedule worker (`watchers.rs`) runs it when allowed.
 pub fn auto_allowed(app: &AppHandle<impl Runtime>) -> bool {
     let st = app.state::<AppState>();
     if st.is_paused() {
