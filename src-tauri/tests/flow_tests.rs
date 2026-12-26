@@ -363,6 +363,23 @@ fn a_destination_inside_the_watch_folder_does_not_wake_the_rule_for_ever() {
     }
 }
 
+/// The same with what the filter of a watcher can't see: the output folder of another rule on
+/// that folder, and a destination that did not exist when the watcher started.
+#[test]
+fn an_empty_watch_folder_costs_no_check_of_the_destination() {
+    let b = Bench::new(folder_config);
+    assert_eq!(b.state().snapshot().folders.len(), 1);
+    let before = std::fs::metadata(b.path("out")).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    run_now(b.app.handle(), 0);
+    assert_eq!(std::fs::metadata(b.path("out")).unwrap().modified().unwrap(), before, "nothing was written");
+
+    // A destination that is away is still reported, with or without files.
+    std::fs::remove_dir(b.path("out")).unwrap();
+    run_now(b.app.handle(), 0);
+    assert_eq!(b.last_run().status, "failed");
+}
+
 /// A Photos rule on the bench's `in` folder, and its three files.
 fn photos_bench(extra: Value) -> (Bench, FolderRule, Vec<PathBuf>) {
     let b = Bench::new(|_| json!({}));

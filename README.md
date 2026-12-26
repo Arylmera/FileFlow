@@ -184,7 +184,7 @@ it's inert for ad-hoc dev builds.
 
 `runs.jsonl` (run history, behind *Flow ▸ History* and *Stats*) and `undo.json` (the last move per folder rule) sit beside the config.
 Each folder rule has an `id` that joins it to its history; an older file gets its ids at the first start, after FileFlow copied it to `config.before-ids-1.toml`.
-If one of these files is damaged, FileFlow says so at the start and keeps a copy of it (`config.damaged-1.toml`) before it writes a new one.
+If the config or `undo.json` is damaged, FileFlow says so at the start and keeps a copy of it (`config.damaged-1.toml`) before it writes a new one.
 
 Both are managed from the UI — *Settings ▸ Open config folder* / *Open log file*;
 verbosity via *Settings ▸ Log level*.

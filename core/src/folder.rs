@@ -76,7 +76,7 @@ pub fn run_folder_move(
         return Ok(MoveReport::default()); // not a folder-move rule — nothing to do
     };
     let dest_root = expand(dest);
-    if !is_writable_dir(&dest_root) {
+    if !dest_root.is_dir() {
         return Err(Error::DestUnavailable(dest_root));
     }
     let src = expand(&rule.watch);
@@ -87,6 +87,14 @@ pub fn run_folder_move(
         .into_iter()
         .filter(|f| !ignore.contains(f))
         .collect();
+    if files.is_empty() {
+        return Ok(report);
+    }
+    // Only now: this check writes a file, and when a watcher sees that (the destination of
+    // another rule on the same folder), a check without work would cause the next one, for ever.
+    if !is_writable_dir(&dest_root) {
+        return Err(Error::DestUnavailable(dest_root));
+    }
     let total = files.len();
     for (i, f) in files.iter().enumerate() {
         on_progress(i, total);
